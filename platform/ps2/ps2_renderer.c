@@ -41,6 +41,7 @@
 
 #define PS2_TPAGE_COUNT              32
 #define PS2_TPAGE8_CACHE_SLOTS       16
+#define PS2_TPAGE16_CACHE_SLOTS      4
 #define PS2_CLUT4_CACHE_SLOTS        512
 #define PS2_CLUT8_CACHE_SLOTS        128
 #define PS2_TPAGE_MAX_BYTES          (256 * 256 / 2) /* 32 KiB for 4bpp/8bpp/16bpp PS1 TPage */
@@ -81,6 +82,8 @@ static GSGLOBAL *s_gs = NULL;
 /* 1 MiB PS1 VRAM mirror in EE RAM (64-byte aligned for DMA) */
 static u16 s_ps1Vram[VRAM_WIDTH * VRAM_HEIGHT] __attribute__((aligned(64)));
 static u32 s_tpageGen[PS2_TPAGE_COUNT];
+/* Bitmask of PS1 TPages that actually received LoadImage/MoveImage pixel data (excludes empty draw buffers) */
+static u32 s_tpageHasImageData = 0;
 /* Track CLUT dirty generations per (row, 256px horizontal band) so framebuffer clears
  * in x=0..511 NEVER invalidate CLUTs living in x=512..1023! */
 static u32 s_clutZoneGen[VRAM_HEIGHT][4];
@@ -93,10 +96,10 @@ static u32 s_clutStaging[256] __attribute__((aligned(64)));
 static u16 s_presentStaging[512 * 256] __attribute__((aligned(64)));
 static u32 s_presentVramAddr = 0;
 
-/* Direct-mapped 32 T4 slots (1.0 MiB) + 16 T8 slots (512 KiB) + 1 dedicated 256x256 CT16 slot (128 KiB) */
+/* Direct-mapped 32 T4 slots (1.0 MiB) + 16 T8 slots (512 KiB) + 4 wide 256x256 CT16 slots (512 KiB) */
 static PS2TPageSlot s_tpage4Cache[PS2_TPAGE_COUNT];
 static PS2TPageSlot s_tpage8Cache[PS2_TPAGE8_CACHE_SLOTS];
-static PS2TPageSlot s_tpage16Slot;
+static PS2TPageSlot s_tpage16Cache[PS2_TPAGE16_CACHE_SLOTS];
 /* 512 4-bit CLUT slots (128 KiB) + 128 8-bit CLUT slots (128 KiB) -> zero race thrashing!
  * Direct O(1) lookup tables [semiPass 0..3][clut 0..32767] avoid linear-probe clustering! */
 static PS2ClutSlot s_clut4Cache[PS2_CLUT4_CACHE_SLOTS];
@@ -599,49 +602,83 @@ internal PS2TPageSlot *PS2Renderer_GetOrUploadTPage(s16 page, TexFormat fmt)
 		}
 	}
 
-	/* TF_16_BIT: upload full 256x256 (4 adjacent TPages wide) so 128px+ track preview videos never stretch! */
+	/* TF_16_BIT: upload full 256x256 (4 adjacent TPages wide) using 4-slot LRU cache */
 	{
 		int baseCol = p & 15;
 		int baseRow = (p >> 4) & 1;
 		u32 maxGen = 0;
+		u32 hasDataMask = 0;
 		for (int c = 0; c < 4; c++)
 		{
 			int col = (baseCol + c) & 15;
-			u32 g = s_tpageGen[baseRow * 16 + col];
+			int tp = baseRow * 16 + col;
+			u32 g = s_tpageGen[tp];
 			if (g > maxGen) maxGen = g;
+			hasDataMask |= (1u << tp);
 		}
-		if (s_tpage16Slot.valid && (s_tpage16Slot.page == p) && (s_tpage16Slot.gen == maxGen))
+		/* Skip unpopulated framebuffer-feedback TF_16_BIT uploads (e.g. heat-warp sampling empty PS1 draw buffer) */
+		if ((baseCol < 8) && ((s_tpageHasImageData & hasDataMask) == 0u))
 		{
-			s_tpage16Slot.queuedBatch = s_gifBatchId;
-			return &s_tpage16Slot;
+			return NULL;
 		}
-		u32 tUp0 = cpu_ticks();
-		if (s_tpage16Slot.valid && (s_tpage16Slot.queuedBatch == s_gifBatchId))
+		int bestIdx = 0;
+		u32 oldestTick = 0xffffffffu;
+		for (int i = 0; i < PS2_TPAGE16_CACHE_SLOTS; i++)
 		{
-			PS2Renderer_FlushQueue();
-		}
-		int vramX = baseCol * 64;
-		int vramY = baseRow * 256;
-		int copyW = (vramX + 256 <= VRAM_WIDTH) ? 256 : (VRAM_WIDTH - vramX);
-		for (int row = 0; row < 256; row++)
-		{
-			memcpy(&s_tpage16Staging[row * 256], &s_ps1Vram[(vramY + row) * VRAM_WIDTH + vramX], (size_t)copyW * sizeof(u16));
-			if (copyW < 256)
+			if (s_tpage16Cache[i].valid && (s_tpage16Cache[i].page == p))
 			{
-				memcpy(&s_tpage16Staging[row * 256 + copyW], &s_ps1Vram[(vramY + row) * VRAM_WIDTH], (size_t)(256 - copyW) * sizeof(u16));
+				s_tpage16Cache[i].lastUsed = ++s_lruTick;
+				if (s_tpage16Cache[i].gen == maxGen)
+				{
+					s_tpage16Cache[i].queuedBatch = s_gifBatchId;
+					return &s_tpage16Cache[i];
+				}
+				bestIdx = i;
+				goto upload16;
+			}
+			if (!s_tpage16Cache[i].valid)
+			{
+				bestIdx = i;
+				oldestTick = 0;
+			}
+			else if (s_tpage16Cache[i].lastUsed < oldestTick)
+			{
+				oldestTick = s_tpage16Cache[i].lastUsed;
+				bestIdx = i;
 			}
 		}
-		SyncDCache(s_tpage16Staging, s_tpage16Staging + 256 * 256);
-		gsKit_texture_send((u32 *)s_tpage16Staging, 256, 256, s_tpage16Slot.vramAddr, GS_PSM_CT16, 4, GS_CLUT_NONE);
-		PS2Renderer_TexFlush();
-		g_ps2ProfTexUpTicks += (u32)(cpu_ticks() - tUp0);
-		g_ps2StatTPageUploads++;
-		s_tpage16Slot.page = (s16)p;
-		s_tpage16Slot.texFormat = TF_16_BIT;
-		s_tpage16Slot.valid = 1;
-		s_tpage16Slot.gen = maxGen;
-		s_tpage16Slot.queuedBatch = s_gifBatchId;
-		return &s_tpage16Slot;
+	upload16:
+		{
+			PS2TPageSlot *slot = &s_tpage16Cache[bestIdx];
+			u32 tUp0 = cpu_ticks();
+			if (slot->valid && (slot->queuedBatch == s_gifBatchId))
+			{
+				PS2Renderer_FlushQueue();
+			}
+			int vramX = baseCol * 64;
+			int vramY = baseRow * 256;
+			int copyW = (vramX + 256 <= VRAM_WIDTH) ? 256 : (VRAM_WIDTH - vramX);
+			for (int row = 0; row < 256; row++)
+			{
+				memcpy(&s_tpage16Staging[row * 256], &s_ps1Vram[(vramY + row) * VRAM_WIDTH + vramX], (size_t)copyW * sizeof(u16));
+				if (copyW < 256)
+				{
+					memcpy(&s_tpage16Staging[row * 256 + copyW], &s_ps1Vram[(vramY + row) * VRAM_WIDTH], (size_t)(256 - copyW) * sizeof(u16));
+				}
+			}
+			SyncDCache(s_tpage16Staging, s_tpage16Staging + 256 * 256);
+			gsKit_texture_send((u32 *)s_tpage16Staging, 256, 256, slot->vramAddr, GS_PSM_CT16, 4, GS_CLUT_NONE);
+			PS2Renderer_TexFlush();
+			g_ps2ProfTexUpTicks += (u32)(cpu_ticks() - tUp0);
+			g_ps2StatTPageUploads++;
+			slot->page = (s16)p;
+			slot->texFormat = TF_16_BIT;
+			slot->valid = 1;
+			slot->gen = maxGen;
+			slot->lastUsed = ++s_lruTick;
+			slot->queuedBatch = s_gifBatchId;
+			return slot;
+		}
 	}
 }
 
@@ -837,11 +874,15 @@ int NativeRenderer_InitialiseRender(char *windowName, int width, int height, int
 		s_tpage8Cache[i].lastUsed = 0;
 	}
 
-	/* 1 wide 256x256 CT16 slot (128 KiB) for 16-bit textures like Track Select preview videos */
-	s_tpage16Slot.vramAddr = gsKit_vram_alloc(s_gs, gsKit_texture_size(256, 256, GS_PSM_CT16), GSKIT_ALLOC_USERBUFFER);
-	s_tpage16Slot.page = -1;
-	s_tpage16Slot.valid = 0;
-	s_tpage16Slot.gen = 0;
+	/* 4 wide 256x256 CT16 slots (512 KiB) for 16-bit textures (track videos / multi-page 16bpp) */
+	for (int i = 0; i < PS2_TPAGE16_CACHE_SLOTS; i++)
+	{
+		s_tpage16Cache[i].vramAddr = gsKit_vram_alloc(s_gs, gsKit_texture_size(256, 256, GS_PSM_CT16), GSKIT_ALLOC_USERBUFFER);
+		s_tpage16Cache[i].page = -1;
+		s_tpage16Cache[i].valid = 0;
+		s_tpage16Cache[i].gen = 0;
+		s_tpage16Cache[i].lastUsed = 0;
+	}
 
 	/* 512 4-bit CLUT slots (8x2 CT32 = 256 B each -> 128 KiB) */
 	for (int i = 0; i < PS2_CLUT4_CACHE_SLOTS; i++)
@@ -877,6 +918,7 @@ int NativeRenderer_InitialiseRender(char *windowName, int width, int height, int
 int NativeRenderer_InitialisePSX(void)
 {
 	memset(s_ps1Vram, 0, sizeof(s_ps1Vram));
+	s_tpageHasImageData = 0;
 	s_vramGenCounter = 1;
 	for (int i = 0; i < PS2_TPAGE_COUNT; i++)
 	{
@@ -1155,7 +1197,15 @@ void NativeRenderer_ClearVRAM(int x, int y, int w, int h, u8 r, u8 g, u8 b)
 	{
 		const int inDispBuf0 = (x >= 0) && (x + w <= 512) && (y >= 0) && (y + h <= 216);
 		const int inDispBuf1 = (x >= 0) && (x + w <= 512) && (y >= 0x128) && (y + h <= 0x128 + 216);
-		if (!inDispBuf0 && !inDispBuf1)
+		if (inDispBuf0)
+		{
+			s_tpageHasImageData &= ~0x000000FFu;
+		}
+		else if (inDispBuf1)
+		{
+			s_tpageHasImageData &= ~0x00FF0000u;
+		}
+		else
 		{
 			PS2Renderer_MarkVRAMDirty(x, y, w, h);
 		}
@@ -1199,6 +1249,21 @@ void NativeRenderer_CopyVRAM(u16 *src, int x, int y, int w, int h, int dstX, int
 		}
 
 		PS2Renderer_MarkVRAMDirty(dstX, dstY, w, h);
+		{
+			int c0 = dstX >> 6, c1 = (dstX + w - 1) >> 6;
+			int r0 = dstY >> 8, r1 = (dstY + h - 1) >> 8;
+			if (c0 < 0) c0 = 0;
+			if (c1 > 15) c1 = 15;
+			if (r0 < 0) r0 = 0;
+			if (r1 > 1) r1 = 1;
+			for (int ty = r0; ty <= r1; ty++)
+			{
+				for (int tx = c0; tx <= c1; tx++)
+				{
+					s_tpageHasImageData |= (1u << (ty * 16 + tx));
+				}
+			}
+		}
 		return;
 	}
 
@@ -1229,6 +1294,21 @@ void NativeRenderer_CopyVRAM(u16 *src, int x, int y, int w, int h, int dstX, int
 	}
 
 	PS2Renderer_MarkVRAMDirty(dstX, dstY, w, h);
+	{
+		int c0 = dstX >> 6, c1 = (dstX + w - 1) >> 6;
+		int r0 = dstY >> 8, r1 = (dstY + h - 1) >> 8;
+		if (c0 < 0) c0 = 0;
+		if (c1 > 15) c1 = 15;
+		if (r0 < 0) r0 = 0;
+		if (r1 > 1) r1 = 1;
+		for (int ty = r0; ty <= r1; ty++)
+		{
+			for (int tx = c0; tx <= c1; tx++)
+			{
+				s_tpageHasImageData |= (1u << (ty * 16 + tx));
+			}
+		}
+	}
 }
 
 void NativeRenderer_ReadVRAM(u16 *dst, int x, int y, int dstW, int dstH)
@@ -1535,6 +1615,16 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 				clutAddr = clSlot->vramAddr;
 			}
 			PS2TPageSlot *tpSlot = PS2Renderer_GetOrUploadTPage(page, texFmt);
+			if (tpSlot == NULL)
+			{
+				s_lastDrawSkip = 1;
+				s_lastDrawPage = page;
+				s_lastDrawClut = clut;
+				s_lastDrawFmt = (int)texFmt;
+				s_lastDrawSemiPass = s_semiTransPass;
+				t += batch;
+				continue;
+			}
 			PS2Renderer_BindPS1TextureFast(tpSlot->vramAddr, tbw, psm, tw, th, clutAddr);
 			s_lastDrawPage = page;
 			s_lastDrawClut = clut;
