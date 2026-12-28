@@ -102,22 +102,6 @@ internal void PS2_ShutdownVBlankISR(void)
 	}
 }
 
-void PS2Platform_WaitNextHWVBlank(void)
-{
-	u32 tv0 = cpu_ticks();
-	if (s_vblankHandlerId < 0)
-	{
-		PS2Renderer_WaitVSync();
-		s_profAccumVsyncTicks += (u32)(cpu_ticks() - tv0);
-		return;
-	}
-	DIntr();
-	s_waitingForVBlank = 1;
-	EIntr();
-	WaitSema(s_vblankSemaId);
-	s_profAccumVsyncTicks += (u32)(cpu_ticks() - tv0);
-}
-
 /* EE hardware cycle profiler (294.912 MHz CP0 Count) */
 extern u32 g_ps2StatTris;
 extern u32 g_ps2StatSplits;
@@ -139,6 +123,22 @@ global_variable u32 s_profAccumTris = 0;
 global_variable u32 s_profAccumSplits = 0;
 global_variable u32 s_profAccumTpUp = 0;
 global_variable u32 s_profAccumClutUp = 0;
+
+void PS2Platform_WaitNextHWVBlank(void)
+{
+	u32 tv0 = cpu_ticks();
+	if (s_vblankHandlerId < 0)
+	{
+		PS2Renderer_WaitVSync();
+		s_profAccumVsyncTicks += (u32)(cpu_ticks() - tv0);
+		return;
+	}
+	DIntr();
+	s_waitingForVBlank = 1;
+	EIntr();
+	WaitSema(s_vblankSemaId);
+	s_profAccumVsyncTicks += (u32)(cpu_ticks() - tv0);
+}
 
 int Platform_Init(const char *title, int width, int height)
 {
