@@ -134,6 +134,14 @@ internal int NativeDiscImage_CheckRawSectorHeader(const u8 *sector)
 	return 1;
 }
 
+#if defined(CTR_PS2)
+/* 64 KiB (27 raw sectors) read-ahead cache cuts PS2 host:/mass: SIF RPCs by 27x */
+#define PS2_DISC_CACHE_SECTORS 27u
+global_variable u8 s_ps2DiscCache[PS2_DISC_CACHE_SECTORS * NATIVE_DISC_IMAGE_RAW_SECTOR_SIZE] __attribute__((aligned(64)));
+global_variable u32 s_ps2DiscCacheStartLba = 0xffffffffu;
+global_variable u32 s_ps2DiscCacheCount = 0;
+#endif
+
 internal int NativeDiscImage_ReadRawSector(u32 lba, u8 *sector)
 {
 	if (s_nativeDiscImageFile == NULL)
@@ -141,6 +149,33 @@ internal int NativeDiscImage_ReadRawSector(u32 lba, u8 *sector)
 		return 0;
 	}
 
+#if defined(CTR_PS2)
+	if ((s_ps2DiscCacheCount != 0) && (lba >= s_ps2DiscCacheStartLba) && (lba < s_ps2DiscCacheStartLba + s_ps2DiscCacheCount))
+	{
+		const u8 *cached = &s_ps2DiscCache[(lba - s_ps2DiscCacheStartLba) * NATIVE_DISC_IMAGE_RAW_SECTOR_SIZE];
+		memcpy(sector, cached, NATIVE_DISC_IMAGE_RAW_SECTOR_SIZE);
+		return NativeDiscImage_CheckRawSectorHeader(sector);
+	}
+
+	u64 offset = (u64)lba * NATIVE_DISC_IMAGE_RAW_SECTOR_SIZE;
+	if ((offset > (u64)LONG_MAX) || (fseek(s_nativeDiscImageFile, (long)offset, SEEK_SET) != 0))
+	{
+		return 0;
+	}
+
+	size_t bytesRead = fread(s_ps2DiscCache, 1, sizeof(s_ps2DiscCache), s_nativeDiscImageFile);
+	u32 sectorsRead = (u32)(bytesRead / NATIVE_DISC_IMAGE_RAW_SECTOR_SIZE);
+	if (sectorsRead == 0)
+	{
+		s_ps2DiscCacheCount = 0;
+		return 0;
+	}
+
+	s_ps2DiscCacheStartLba = lba;
+	s_ps2DiscCacheCount = sectorsRead;
+	memcpy(sector, s_ps2DiscCache, NATIVE_DISC_IMAGE_RAW_SECTOR_SIZE);
+	return NativeDiscImage_CheckRawSectorHeader(sector);
+#else
 	u64 offset = (u64)lba * NATIVE_DISC_IMAGE_RAW_SECTOR_SIZE;
 	if ((offset > (u64)LONG_MAX) || (fseek(s_nativeDiscImageFile, (long)offset, SEEK_SET) != 0))
 	{
@@ -153,6 +188,7 @@ internal int NativeDiscImage_ReadRawSector(u32 lba, u8 *sector)
 	}
 
 	return NativeDiscImage_CheckRawSectorHeader(sector);
+#endif
 }
 
 internal int NativeDiscImage_ReadDataSector(u32 lba, u8 *payload)

@@ -869,8 +869,15 @@ internal s16 NativeAudio_GetVoiceWindowSample(const struct NativeAudioVoiceStrea
 internal int NativeAudio_InterpolateVoiceSample(const struct NativeAudioVoice *voice)
 {
 	const struct NativeAudioVoiceStream *stream = &voice->stream;
-	// counter bits 12+ = sample in block, bits 4..11 = gaussian index (psx-spx) -penta3
 	int sampleIndex = (int)(stream->pitchCounter >> NATIVE_AUDIO_PITCH_SAMPLE_SHIFT);
+#if defined(CTR_PS2)
+	/* Fast linear interpolation on PS2 EE (~3x faster than 4-tap Gaussian) */
+	int frac = (int)((stream->pitchCounter >> 4) & 0xff);
+	int prev = NativeAudio_GetVoiceWindowSample(stream, sampleIndex - 1);
+	int curr = NativeAudio_GetVoiceWindowSample(stream, sampleIndex);
+	return prev + (((curr - prev) * frac) >> 8);
+#else
+	// counter bits 12+ = sample in block, bits 4..11 = gaussian index (psx-spx) -penta3
 	int gaussIndex = (int)((stream->pitchCounter >> 4) & 0xff);
 	int oldest = NativeAudio_GetVoiceWindowSample(stream, sampleIndex - 3);
 	int older = NativeAudio_GetVoiceWindowSample(stream, sampleIndex - 2);
@@ -883,6 +890,7 @@ internal int NativeAudio_InterpolateVoiceSample(const struct NativeAudioVoice *v
 	sample += (s_gaussTable[gaussIndex] * newest) >> 15;
 
 	return NativeAudio_Clamp16(sample);
+#endif
 }
 
 internal u64 NativeAudio_GetXAOutputFrameCount(int frameCount, int sampleRate)
@@ -892,16 +900,21 @@ internal u64 NativeAudio_GetXAOutputFrameCount(int frameCount, int sampleRate)
 		return 0;
 	}
 
+	u64 out44100;
 	if (sampleRate == XA_SAMPLE_RATE_37800)
 	{
-		return (((u64)frameCount * NATIVE_AUDIO_XA_ZIGZAG_PHASES) + (NATIVE_AUDIO_XA_ZIGZAG_INPUTS - 1)) / NATIVE_AUDIO_XA_ZIGZAG_INPUTS;
+		out44100 = (((u64)frameCount * NATIVE_AUDIO_XA_ZIGZAG_PHASES) + (NATIVE_AUDIO_XA_ZIGZAG_INPUTS - 1)) / NATIVE_AUDIO_XA_ZIGZAG_INPUTS;
 	}
-	if (sampleRate == XA_SAMPLE_RATE_18900)
+	else if (sampleRate == XA_SAMPLE_RATE_18900)
 	{
-		return (((u64)frameCount * NATIVE_AUDIO_XA_ZIGZAG_PHASES) + ((NATIVE_AUDIO_XA_ZIGZAG_INPUTS / 2) - 1)) / (NATIVE_AUDIO_XA_ZIGZAG_INPUTS / 2);
+		out44100 = (((u64)frameCount * NATIVE_AUDIO_XA_ZIGZAG_PHASES) + ((NATIVE_AUDIO_XA_ZIGZAG_INPUTS / 2) - 1)) / (NATIVE_AUDIO_XA_ZIGZAG_INPUTS / 2);
+	}
+	else
+	{
+		return (((u64)frameCount * NATIVE_AUDIO_SAMPLE_RATE) + ((u64)sampleRate - 1)) / (u64)sampleRate;
 	}
 
-	return (((u64)frameCount * NATIVE_AUDIO_SAMPLE_RATE) + ((u64)sampleRate - 1)) / (u64)sampleRate;
+	return out44100 >> NATIVE_AUDIO_PITCH_SCALE_SHIFT;
 }
 
 internal void NativeAudio_UpdateXAPositionFromOutputFrameNoLock(void)
@@ -2688,15 +2701,20 @@ internal void NativeAudio_MixFrame(s16 *outLeft, s16 *outRight)
 				continue;
 			}
 
-			int sample = NativeAudio_InterpolateVoiceSample(voice);
-			sample = NativeAudio_ApplyAdsrEnvelope(sample, voice->adsrLevel);
-			int left = NativeAudio_ApplyVolume(sample, voice->attr.volume.left, s_audio.masterVolumeLeft);
-			int right = NativeAudio_ApplyVolume(sample, voice->attr.volume.right, s_audio.masterVolumeRight);
-			NativeAudio_MixSample(&mixLeft, &mixRight, left, right);
-			if (voice->reverb)
+			if ((voice->attr.volume.left != 0) || (voice->attr.volume.right != 0))
 			{
-				NativeAudio_MixSample(&reverbSendLeft, &reverbSendRight, NativeAudio_ApplyMasterVolume(sample, voice->attr.volume.left),
-				                      NativeAudio_ApplyMasterVolume(sample, voice->attr.volume.right));
+				int sample = NativeAudio_InterpolateVoiceSample(voice);
+				sample = NativeAudio_ApplyAdsrEnvelope(sample, voice->adsrLevel);
+				int left = NativeAudio_ApplyVolume(sample, voice->attr.volume.left, s_audio.masterVolumeLeft);
+				int right = NativeAudio_ApplyVolume(sample, voice->attr.volume.right, s_audio.masterVolumeRight);
+				NativeAudio_MixSample(&mixLeft, &mixRight, left, right);
+#if !defined(CTR_PS2)
+				if (voice->reverb)
+				{
+					NativeAudio_MixSample(&reverbSendLeft, &reverbSendRight, NativeAudio_ApplyMasterVolume(sample, voice->attr.volume.left),
+					                      NativeAudio_ApplyMasterVolume(sample, voice->attr.volume.right));
+				}
+#endif
 			}
 			NativeAudio_AdsrAdvance(voice);
 

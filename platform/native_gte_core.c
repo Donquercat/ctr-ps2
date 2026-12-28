@@ -42,13 +42,15 @@ global_variable s64 m_mac3;
 u32 gte_leadingzerocount(u32 lzcs)
 {
 	u32 lzcr = ((s32)lzcs < 0) ? ~lzcs : lzcs;
-	local_persist const char debruijn32[32] = {0, 31, 9, 30, 3, 8,  13, 29, 2,  5,  7,  21, 12, 24, 28, 19,
-	                                           1, 10, 4, 14, 6, 22, 25, 20, 11, 15, 23, 26, 16, 27, 17, 18};
-
 	if (!lzcr)
 	{
 		return 32;
 	}
+#if defined(__GNUC__) || defined(__clang__)
+	return (u32)__builtin_clz(lzcr);
+#else
+	local_persist const char debruijn32[32] = {0, 31, 9, 30, 3, 8,  13, 29, 2,  5,  7,  21, 12, 24, 28, 19,
+	                                           1, 10, 4, 14, 6, 22, 25, 20, 11, 15, 23, 26, 16, 27, 17, 18};
 
 	lzcr |= lzcr >> 1;
 	lzcr |= lzcr >> 2;
@@ -58,6 +60,7 @@ u32 gte_leadingzerocount(u32 lzcs)
 	lzcr++;
 
 	return debruijn32[lzcr * 0x076be629 >> 27];
+#endif
 }
 
 int LIM(int value, int max, int min, unsigned int flag)

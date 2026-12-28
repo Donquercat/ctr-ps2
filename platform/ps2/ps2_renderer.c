@@ -39,7 +39,9 @@
 #define PS2_VRAM_TEXTURE_ID          2u
 
 #define PS2_TPAGE_COUNT              32
-#define PS2_CLUT_CACHE_SLOTS         128
+#define PS2_TPAGE8_CACHE_SLOTS       16
+#define PS2_CLUT4_CACHE_SLOTS        512
+#define PS2_CLUT8_CACHE_SLOTS        128
 #define PS2_TPAGE_MAX_BYTES          (256 * 256 / 2) /* 32 KiB for 4bpp/8bpp/16bpp PS1 TPage */
 
 /* Globals referenced by shared native_gpu.c / platform code */
@@ -82,13 +84,18 @@ static u32 s_vramGenCounter = 1;
 
 /* Staging buffers in EE RAM (64-byte aligned, flushed via SyncDCache before DMA) */
 static u8 s_tpageStaging[PS2_TPAGE_MAX_BYTES] __attribute__((aligned(64)));
+static u16 s_tpage16Staging[256 * 256] __attribute__((aligned(64)));
 static u32 s_clutStaging[256] __attribute__((aligned(64)));
 static u16 s_presentStaging[512 * 256] __attribute__((aligned(64)));
 static u32 s_presentVramAddr = 0;
 
-/* Direct-mapped 32 TPages in GS eDRAM (1.0 MiB total -> zero evictions ever!) */
-static PS2TPageSlot s_tpageCache[PS2_TPAGE_COUNT];
-static PS2ClutSlot s_clutCache[PS2_CLUT_CACHE_SLOTS];
+/* Direct-mapped 32 T4 slots (1.0 MiB) + 16 T8 slots (512 KiB) + 1 dedicated 256x256 CT16 slot (128 KiB) */
+static PS2TPageSlot s_tpage4Cache[PS2_TPAGE_COUNT];
+static PS2TPageSlot s_tpage8Cache[PS2_TPAGE8_CACHE_SLOTS];
+static PS2TPageSlot s_tpage16Slot;
+/* 512 4-bit CLUT slots (128 KiB) + 128 8-bit CLUT slots (128 KiB) -> zero race thrashing! */
+static PS2ClutSlot s_clut4Cache[PS2_CLUT4_CACHE_SLOTS];
+static PS2ClutSlot s_clut8Cache[PS2_CLUT8_CACHE_SLOTS];
 static u32 s_lruTick = 1;
 
 /* Cached GS register state to avoid redundant GIF packets */
@@ -398,80 +405,137 @@ internal void PS2Renderer_ApplyAlphaAndTest(int enableBlend, int enableAlphaCuto
 	}
 }
 
-/* Direct-mapped upload of PS1 TPage 0..31 into its dedicated 32 KiB GS eDRAM slot */
+/* Upload PS1 TPage into separate T4 (32 direct), T8 (16 LRU), or CT16 (256x256 wide) GS eDRAM slots */
 internal PS2TPageSlot *PS2Renderer_GetOrUploadTPage(s16 page, TexFormat fmt)
 {
 	int p = page & 31;
-	u32 curGen = s_tpageGen[p];
-	PS2TPageSlot *slot = &s_tpageCache[p];
 
-	if (slot->valid && (slot->texFormat == (u8)fmt) && (slot->gen == curGen))
+	if (fmt == TF_4_BIT)
 	{
-		return slot;
-	}
-
-	{
-		int vramX = (p & 15) * 64;
-		int vramY = ((p >> 4) & 1) * 256;
-
-		/* Flush queued draws only if this exact page was already used earlier in the frame */
+		u32 curGen = s_tpageGen[p];
+		PS2TPageSlot *slot = &s_tpage4Cache[p];
+		if (slot->valid && (slot->gen == curGen))
+		{
+			return slot;
+		}
 		if (slot->valid && (s_gs != NULL))
 		{
 			gsKit_queue_exec(s_gs);
 		}
-
-		/* Copy 64x256 halfwords from 1024-wide PS1 VRAM mirror into contiguous 32 KiB staging */
+		int vramX = (p & 15) * 64;
+		int vramY = ((p >> 4) & 1) * 256;
 		for (int row = 0; row < 256; row++)
 		{
-			const u16 *srcRow = &s_ps1Vram[(vramY + row) * VRAM_WIDTH + vramX];
-			memcpy(s_tpageStaging + row * 128, srcRow, 128);
+			memcpy(s_tpageStaging + row * 128, &s_ps1Vram[(vramY + row) * VRAM_WIDTH + vramX], 128);
 		}
 		SyncDCache(s_tpageStaging, s_tpageStaging + PS2_TPAGE_MAX_BYTES);
-
-		int texW, texH, psm, tbw;
-		u8 clutMode;
-		if (fmt == TF_4_BIT)
-		{
-			/* 64 halfwords = 128 bytes = 256 4-bit pixels per row; PS1 nibble order matches GS_PSM_T4 */
-			texW = 256;
-			texH = 256;
-			psm = GS_PSM_T4;
-			tbw = 4; /* 256 / 64 */
-			clutMode = GS_CLUT_TEXTURE;
-		}
-		else if (fmt == TF_8_BIT)
-		{
-			/* 64 halfwords = 128 bytes = 128 8-bit pixels per row; matches GS_PSM_T8 */
-			texW = 128;
-			texH = 256;
-			psm = GS_PSM_T8;
-			tbw = 2; /* 128 / 64 */
-			clutMode = GS_CLUT_TEXTURE;
-		}
-		else
-		{
-			/* 16-bit direct RGB5551 */
-			texW = 64;
-			texH = 256;
-			psm = GS_PSM_CT16;
-			tbw = 1; /* 64 / 64 */
-			clutMode = GS_CLUT_NONE;
-		}
-
-		gsKit_texture_send((u32 *)s_tpageStaging, texW, texH, slot->vramAddr, psm, tbw, clutMode);
+		gsKit_texture_send((u32 *)s_tpageStaging, 256, 256, slot->vramAddr, GS_PSM_T4, 4, GS_CLUT_TEXTURE);
 		PS2Renderer_TexFlush();
 		g_ps2StatTPageUploads++;
-
 		slot->page = (s16)p;
-		slot->texFormat = (u8)fmt;
+		slot->texFormat = TF_4_BIT;
 		slot->valid = 1;
 		slot->gen = curGen;
-		slot->lastUsed = ++s_lruTick;
 		return slot;
+	}
+
+	if (fmt == TF_8_BIT)
+	{
+		u32 curGen = s_tpageGen[p];
+		int bestIdx = 0;
+		u32 oldestTick = 0xffffffffu;
+		for (int i = 0; i < PS2_TPAGE8_CACHE_SLOTS; i++)
+		{
+			if (s_tpage8Cache[i].valid && (s_tpage8Cache[i].page == p))
+			{
+				s_tpage8Cache[i].lastUsed = ++s_lruTick;
+				if (s_tpage8Cache[i].gen == curGen)
+				{
+					return &s_tpage8Cache[i];
+				}
+				bestIdx = i;
+				goto upload8;
+			}
+			if (!s_tpage8Cache[i].valid)
+			{
+				bestIdx = i;
+				oldestTick = 0;
+			}
+			else if (s_tpage8Cache[i].lastUsed < oldestTick)
+			{
+				oldestTick = s_tpage8Cache[i].lastUsed;
+				bestIdx = i;
+			}
+		}
+	upload8:
+		{
+			PS2TPageSlot *slot = &s_tpage8Cache[bestIdx];
+			if (slot->valid && (s_gs != NULL))
+			{
+				gsKit_queue_exec(s_gs);
+			}
+			int vramX = (p & 15) * 64;
+			int vramY = ((p >> 4) & 1) * 256;
+			for (int row = 0; row < 256; row++)
+			{
+				memcpy(s_tpageStaging + row * 128, &s_ps1Vram[(vramY + row) * VRAM_WIDTH + vramX], 128);
+			}
+			SyncDCache(s_tpageStaging, s_tpageStaging + PS2_TPAGE_MAX_BYTES);
+			gsKit_texture_send((u32 *)s_tpageStaging, 128, 256, slot->vramAddr, GS_PSM_T8, 2, GS_CLUT_TEXTURE);
+			PS2Renderer_TexFlush();
+			g_ps2StatTPageUploads++;
+			slot->page = (s16)p;
+			slot->texFormat = TF_8_BIT;
+			slot->valid = 1;
+			slot->gen = curGen;
+			slot->lastUsed = ++s_lruTick;
+			return slot;
+		}
+	}
+
+	/* TF_16_BIT: upload full 256x256 (4 adjacent TPages wide) so 128px+ track preview videos never stretch! */
+	{
+		int baseCol = p & 15;
+		int baseRow = (p >> 4) & 1;
+		u32 maxGen = 0;
+		for (int c = 0; c < 4; c++)
+		{
+			int col = (baseCol + c) & 15;
+			u32 g = s_tpageGen[baseRow * 16 + col];
+			if (g > maxGen) maxGen = g;
+		}
+		if (s_tpage16Slot.valid && (s_tpage16Slot.page == p) && (s_tpage16Slot.gen == maxGen))
+		{
+			return &s_tpage16Slot;
+		}
+		if (s_tpage16Slot.valid && (s_gs != NULL))
+		{
+			gsKit_queue_exec(s_gs);
+		}
+		int vramX = baseCol * 64;
+		int vramY = baseRow * 256;
+		int copyW = (vramX + 256 <= VRAM_WIDTH) ? 256 : (VRAM_WIDTH - vramX);
+		for (int row = 0; row < 256; row++)
+		{
+			memcpy(&s_tpage16Staging[row * 256], &s_ps1Vram[(vramY + row) * VRAM_WIDTH + vramX], (size_t)copyW * sizeof(u16));
+			if (copyW < 256)
+			{
+				memcpy(&s_tpage16Staging[row * 256 + copyW], &s_ps1Vram[(vramY + row) * VRAM_WIDTH], (size_t)(256 - copyW) * sizeof(u16));
+			}
+		}
+		SyncDCache(s_tpage16Staging, s_tpage16Staging + 256 * 256);
+		gsKit_texture_send((u32 *)s_tpage16Staging, 256, 256, s_tpage16Slot.vramAddr, GS_PSM_CT16, 4, GS_CLUT_NONE);
+		PS2Renderer_TexFlush();
+		g_ps2StatTPageUploads++;
+		s_tpage16Slot.page = (s16)p;
+		s_tpage16Slot.texFormat = TF_16_BIT;
+		s_tpage16Slot.valid = 1;
+		s_tpage16Slot.gen = maxGen;
+		return &s_tpage16Slot;
 	}
 }
 
-/* Upload a PS1 CLUT (16 or 256 entries) as GS_PSM_CT32 into a cached GS eDRAM slot */
+/* Upload a PS1 CLUT (16 or 256 entries) as GS_PSM_CT32 into dedicated 4-bit (512) or 8-bit (128) cache */
 internal PS2ClutSlot *PS2Renderer_GetOrUploadClut(s16 clut, TexFormat fmt, int semiPass)
 {
 	int clutX = (clut & 0x3f) << 4;
@@ -488,36 +552,43 @@ internal PS2ClutSlot *PS2Renderer_GetOrUploadClut(s16 clut, TexFormat fmt, int s
 	{
 		curGen = s_clutZoneGen[clutY][z1];
 	}
-	int bestIdx = 0;
+
+	PS2ClutSlot *cache = (fmt == TF_4_BIT) ? s_clut4Cache : s_clut8Cache;
+	int cacheSize = (fmt == TF_4_BIT) ? PS2_CLUT4_CACHE_SLOTS : PS2_CLUT8_CACHE_SLOTS;
+	int mask = cacheSize - 1;
+	int startIdx = (int)(((u32)(u16)clut * 2654435761u ^ ((u32)semiPass * 131u)) >> 16) & mask;
+
+	int bestIdx = startIdx;
 	u32 oldestTick = 0xffffffffu;
 
-	for (int i = 0; i < PS2_CLUT_CACHE_SLOTS; i++)
+	for (int step = 0; step < cacheSize; step++)
 	{
-		if ((s_clutCache[i].clut == clut) && (s_clutCache[i].texFormat == (u8)fmt) && (s_clutCache[i].semiPass == (u8)semiPass))
+		int i = (startIdx + step) & mask;
+		if ((cache[i].clut == clut) && (cache[i].semiPass == (u8)semiPass))
 		{
-			s_clutCache[i].lastUsed = ++s_lruTick;
-			if (s_clutCache[i].gen == curGen)
+			cache[i].lastUsed = ++s_lruTick;
+			if (cache[i].gen == curGen)
 			{
-				return &s_clutCache[i];
+				return &cache[i];
 			}
 			bestIdx = i;
 			goto upload;
 		}
-		if (s_clutCache[i].clut < 0)
+		if (cache[i].clut < 0)
 		{
 			bestIdx = i;
-			oldestTick = 0;
+			goto upload;
 		}
-		else if (s_clutCache[i].lastUsed < oldestTick)
+		if (cache[i].lastUsed < oldestTick)
 		{
-			oldestTick = s_clutCache[i].lastUsed;
+			oldestTick = cache[i].lastUsed;
 			bestIdx = i;
 		}
 	}
 
 upload:
 	{
-		PS2ClutSlot *slot = &s_clutCache[bestIdx];
+		PS2ClutSlot *slot = &cache[bestIdx];
 		const u16 *src = &s_ps1Vram[clutY * VRAM_WIDTH + clutX];
 
 		if ((slot->clut >= 0) && (s_gs != NULL))
@@ -533,12 +604,10 @@ upload:
 				s_clutStaging[i] = PS2Renderer_PSX15ToGS32(c, semiPass);
 			}
 			SyncDCache(s_clutStaging, s_clutStaging + 16);
-			/* 8x2 CT32 block for 16-entry CLUT */
 			gsKit_texture_send(s_clutStaging, 8, 2, slot->vramAddr, GS_PSM_CT32, 1, GS_CLUT_PALLETE);
 		}
 		else
 		{
-			/* 256-entry CLUT with GS CSM1 swizzle: swap [8..15] <-> [16..23] in each 32-entry block */
 			for (int i = 0; i < 256; i++)
 			{
 				int dstIdx = i;
@@ -555,7 +624,6 @@ upload:
 				s_clutStaging[dstIdx] = PS2Renderer_PSX15ToGS32(c, semiPass);
 			}
 			SyncDCache(s_clutStaging, s_clutStaging + 256);
-			/* 16x16 CT32 block for 256-entry CLUT */
 			gsKit_texture_send(s_clutStaging, 16, 16, slot->vramAddr, GS_PSM_CT32, 1, GS_CLUT_PALLETE);
 		}
 
@@ -614,23 +682,48 @@ int NativeRenderer_InitialiseRender(char *windowName, int width, int height, int
 	gsKit_mode_switch(s_gs, GS_ONESHOT);
 	gsKit_clear(s_gs, GS_SETREG_RGBAQ(0x00, 0x00, 0x00, 0x80, 0x00));
 
-	/* Pre-allocate direct-mapped GS eDRAM slots for all 32 PS1 TPages (32 x 32 KiB = 1.0 MiB) */
+	/* Direct-mapped 32 T4 slots (1.0 MiB) */
 	for (int i = 0; i < PS2_TPAGE_COUNT; i++)
 	{
-		s_tpageCache[i].vramAddr = gsKit_vram_alloc(s_gs, gsKit_texture_size(256, 256, GS_PSM_T4), GSKIT_ALLOC_USERBUFFER);
-		s_tpageCache[i].page = (s16)i;
-		s_tpageCache[i].valid = 0;
-		s_tpageCache[i].gen = 0;
-		s_tpageCache[i].lastUsed = 0;
+		s_tpage4Cache[i].vramAddr = gsKit_vram_alloc(s_gs, gsKit_texture_size(256, 256, GS_PSM_T4), GSKIT_ALLOC_USERBUFFER);
+		s_tpage4Cache[i].page = (s16)i;
+		s_tpage4Cache[i].valid = 0;
+		s_tpage4Cache[i].gen = 0;
+		s_tpage4Cache[i].lastUsed = 0;
 	}
 
-	/* Pre-allocate GS eDRAM slots for CLUT cache (128 x 1 KiB = 128 KiB) */
-	for (int i = 0; i < PS2_CLUT_CACHE_SLOTS; i++)
+	/* 16 T8 slots (512 KiB) so T8 never evicts T4! */
+	for (int i = 0; i < PS2_TPAGE8_CACHE_SLOTS; i++)
 	{
-		s_clutCache[i].vramAddr = gsKit_vram_alloc(s_gs, gsKit_texture_size(16, 16, GS_PSM_CT32), GSKIT_ALLOC_USERBUFFER);
-		s_clutCache[i].clut = -1;
-		s_clutCache[i].gen = 0;
-		s_clutCache[i].lastUsed = 0;
+		s_tpage8Cache[i].vramAddr = gsKit_vram_alloc(s_gs, gsKit_texture_size(128, 256, GS_PSM_T8), GSKIT_ALLOC_USERBUFFER);
+		s_tpage8Cache[i].page = -1;
+		s_tpage8Cache[i].valid = 0;
+		s_tpage8Cache[i].gen = 0;
+		s_tpage8Cache[i].lastUsed = 0;
+	}
+
+	/* 1 wide 256x256 CT16 slot (128 KiB) for 16-bit textures like Track Select preview videos */
+	s_tpage16Slot.vramAddr = gsKit_vram_alloc(s_gs, gsKit_texture_size(256, 256, GS_PSM_CT16), GSKIT_ALLOC_USERBUFFER);
+	s_tpage16Slot.page = -1;
+	s_tpage16Slot.valid = 0;
+	s_tpage16Slot.gen = 0;
+
+	/* 512 4-bit CLUT slots (8x2 CT32 = 256 B each -> 128 KiB) */
+	for (int i = 0; i < PS2_CLUT4_CACHE_SLOTS; i++)
+	{
+		s_clut4Cache[i].vramAddr = gsKit_vram_alloc(s_gs, gsKit_texture_size(8, 2, GS_PSM_CT32), GSKIT_ALLOC_USERBUFFER);
+		s_clut4Cache[i].clut = -1;
+		s_clut4Cache[i].gen = 0;
+		s_clut4Cache[i].lastUsed = 0;
+	}
+
+	/* 128 8-bit CLUT slots (16x16 CT32 = 1 KiB each -> 128 KiB) */
+	for (int i = 0; i < PS2_CLUT8_CACHE_SLOTS; i++)
+	{
+		s_clut8Cache[i].vramAddr = gsKit_vram_alloc(s_gs, gsKit_texture_size(16, 16, GS_PSM_CT32), GSKIT_ALLOC_USERBUFFER);
+		s_clut8Cache[i].clut = -1;
+		s_clut8Cache[i].gen = 0;
+		s_clut8Cache[i].lastUsed = 0;
 	}
 
 	/* Dedicated eDRAM buffer for PresentVRAMRect (512x256 CT16 = 256 KiB) */
@@ -1230,12 +1323,12 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 			}
 			else
 			{
-				tex.Width = 64;
+				tex.Width = 256;
 				tex.Height = 256;
 				tex.PSM = GS_PSM_CT16;
 				tex.VramClut = 0;
 				gsKit_setup_tbw(&tex);
-				tw = 6;
+				tw = 8;
 			}
 
 			PS2Renderer_BindPS1Texture(&tex, tw, th);

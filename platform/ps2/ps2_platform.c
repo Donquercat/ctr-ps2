@@ -181,18 +181,16 @@ void Platform_EndScene(void)
 				float avgAudioMs = (float)s_profAccumAudioTicks / (ticksPerMs * (float)s_profFrameCount);
 				float avgSwapMs = (float)s_profAccumSwapTicks / (ticksPerMs * (float)s_profFrameCount);
 				float fps = (avgFrameMs > 0.01f) ? (1000.0f / avgFrameMs) : 0.0f;
-				printf("[CTR PS2 PERF] fps=%.1f | frame=%.1fms (draw=%.1fms audio=%.1fms swap=%.1fms) | tris=%u tpUp=%u clutUp=%u\n",
-				       fps, avgFrameMs, avgSceneMs, avgAudioMs, avgSwapMs,
-				       (unsigned)(s_profAccumTris / s_profFrameCount),
-				       (unsigned)(s_profAccumTpUp / s_profFrameCount),
-				       (unsigned)(s_profAccumClutUp / s_profFrameCount));
-				fflush(stdout);
+				float avgGameMs = avgFrameMs - avgSceneMs - avgAudioMs - avgSwapMs;
+				if (avgGameMs < 0.0f) avgGameMs = 0.0f;
+				local_persist int s_perfFileOpened = 0;
 				{
-					FILE *pf = fopen("host:ps2_perf.txt", "a");
+					FILE *pf = fopen("host:ps2_perf.txt", s_perfFileOpened ? "a" : "w");
 					if (pf != NULL)
 					{
-						fprintf(pf, "[CTR PS2 PERF] fps=%.1f | frame=%.1fms (draw=%.1fms audio=%.1fms swap=%.1fms) | tris=%u tpUp=%u clutUp=%u\n",
-						        fps, avgFrameMs, avgSceneMs, avgAudioMs, avgSwapMs,
+						s_perfFileOpened = 1;
+						fprintf(pf, "[CTR PS2 PERF] fps=%.1f | frame=%.1fms (game=%.1fms draw=%.1fms audio=%.1fms swap=%.1fms) | tris=%u tpUp=%u clutUp=%u\n",
+						        fps, avgFrameMs, avgGameMs, avgSceneMs, avgAudioMs, avgSwapMs,
 						        (unsigned)(s_profAccumTris / s_profFrameCount),
 						        (unsigned)(s_profAccumTpUp / s_profFrameCount),
 						        (unsigned)(s_profAccumClutUp / s_profFrameCount));
