@@ -283,6 +283,73 @@ internal void PS2Renderer_TexFlush(void)
 	}
 }
 
+internal void PS2Renderer_BindPS1Texture(const GSTEXTURE *tex, int tw, int th)
+{
+	if (s_gs == NULL)
+	{
+		return;
+	}
+
+	u32 tbp = tex->Vram / 256;
+	u32 cbp = (tex->PSM == GS_PSM_CT16) ? 0u : (tex->VramClut / 256);
+	u32 cpsm = (tex->PSM == GS_PSM_CT16) ? 0u : (u32)tex->ClutPSM;
+	u32 cld = (tex->PSM == GS_PSM_CT16) ? 0u : 1u;
+
+	/* Set TEX1_1 (filtering), TEXA (AEM=1 for 16-bit 0x0000 cutout), and TEX0_1 with TCC=1 (RGBA!) */
+	u64 *p_data = (u64 *)gsKit_heap_alloc(s_gs, 3, 3 * 16, GIF_AD);
+	if (p_data != NULL)
+	{
+		*p_data++ = GIF_TAG_AD(3);
+		*p_data++ = GIF_AD;
+		*p_data++ = GS_SETREG_TEX1(1, 0, tex->Filter, tex->Filter, 0, 0, 0);
+		*p_data++ = GS_TEX1_1;
+		*p_data++ = GS_SETREG_TEXA(0x80, 1, 0x80);
+		*p_data++ = GS_TEXA;
+		*p_data++ = GS_SETREG_TEX0(
+		    tbp,      /* TBP0 */
+		    tex->TBW, /* TBW */
+		    tex->PSM, /* PSM */
+		    tw,       /* TW (log2 width) */
+		    th,       /* TH (log2 height) */
+		    1,        /* TCC = 1 (RGBA — honor CLUT/texture alpha!) */
+		    0,        /* TFX = 0 (MODULATE: 0x80 = 1.0x, 0xFF = ~2.0x) */
+		    cbp,      /* CBP */
+		    cpsm,     /* CPSM */
+		    0,        /* CSM = 0 (CSM1) */
+		    0,        /* CSA = 0 */
+		    cld       /* CLD = 1 (load CLUT) */
+		);
+		*p_data++ = GS_TEX0_1;
+	}
+}
+
+internal void PS2Renderer_SetPrimReg(int textured, int enableBlend)
+{
+	if (s_gs == NULL)
+	{
+		return;
+	}
+
+	u64 *p_data = (u64 *)gsKit_heap_alloc(s_gs, 1, 16, GIF_AD);
+	if (p_data != NULL)
+	{
+		*p_data++ = GIF_TAG_AD(1);
+		*p_data++ = GIF_AD;
+		*p_data++ = GS_SETREG_PRIM(
+		    GS_PRIM_PRIM_TRIANGLE,
+		    1,                    /* IIP = Gouraud */
+		    textured ? 1 : 0,     /* TME */
+		    0,                    /* FGE = off */
+		    enableBlend ? 1 : 0,  /* ABE */
+		    0,                    /* AA1 = off */
+		    textured ? 1 : 0,     /* FST = UV texels */
+		    0,                    /* CTXT = 0 (Context 1) */
+		    0                     /* FIX = 0 */
+		);
+		*p_data++ = GS_PRIM;
+	}
+}
+
 internal void PS2Renderer_ApplyAlphaAndTest(int enableBlend, int enableAlphaCutout)
 {
 	if (s_gs == NULL)
@@ -1060,13 +1127,17 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 		return;
 	}
 
-	/* Textured triangles: batch by (page, clut) to minimize GS texture/CLUT binds */
+	/* Textured triangles: bind TEX0_1 (TCC=1 RGBA!) once per (page, clut) and emit fast GIF_AD triangles */
 	GSTEXTURE tex;
 	memset(&tex, 0, sizeof(tex));
 	tex.Filter = g_cfg_bilinearFiltering ? GS_FILTER_LINEAR : GS_FILTER_NEAREST;
 
+	PS2Renderer_SetPrimReg(1, enableBlend);
+
 	s16 lastPage = -1;
 	s16 lastClut = -1;
+	int offX = s_gs->OffsetX;
+	int offY = s_gs->OffsetY;
 
 	for (int t = 0; t < triangles; t++)
 	{
@@ -1077,6 +1148,8 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 		if ((v0->page != lastPage) || ((s_boundTexFormat != TF_16_BIT) && (v0->clut != lastClut)))
 		{
 			PS2TPageSlot *tpSlot = PS2Renderer_GetOrUploadTPage(v0->page, s_boundTexFormat);
+			int tw = 8;
+			int th = 8;
 			tex.Vram = tpSlot->vramAddr;
 
 			if (s_boundTexFormat == TF_4_BIT)
@@ -1088,6 +1161,7 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 				tex.ClutPSM = GS_PSM_CT32;
 				tex.VramClut = clSlot->vramAddr;
 				gsKit_setup_tbw(&tex);
+				tw = 8;
 			}
 			else if (s_boundTexFormat == TF_8_BIT)
 			{
@@ -1098,6 +1172,7 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 				tex.ClutPSM = GS_PSM_CT32;
 				tex.VramClut = clSlot->vramAddr;
 				gsKit_setup_tbw(&tex);
+				tw = 7;
 			}
 			else
 			{
@@ -1106,38 +1181,63 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 				tex.PSM = GS_PSM_CT16;
 				tex.VramClut = 0;
 				gsKit_setup_tbw(&tex);
+				tw = 6;
 			}
 
+			PS2Renderer_BindPS1Texture(&tex, tw, th);
 			lastPage = v0->page;
 			lastClut = v0->clut;
 		}
 
-		float x0 = (float)v0->x * s_scaleX;
-		float y0 = (float)v0->y * s_scaleY;
-		float x1 = (float)v1->x * s_scaleX;
-		float y1 = (float)v1->y * s_scaleY;
-		float x2 = (float)v2->x * s_scaleX;
-		float y2 = (float)v2->y * s_scaleY;
+		int ix0 = (int)((float)v0->x * s_scaleX * 16.0f) + offX;
+		int iy0 = (int)((float)v0->y * s_scaleY * 16.0f) + offY;
+		int ix1 = (int)((float)v1->x * s_scaleX * 16.0f) + offX;
+		int iy1 = (int)((float)v1->y * s_scaleY * 16.0f) + offY;
+		int ix2 = (int)((float)v2->x * s_scaleX * 16.0f) + offX;
+		int iy2 = (int)((float)v2->y * s_scaleY * 16.0f) + offY;
 
-		float u0 = (float)v0->u + (float)v0->tcx * 0.5f;
-		float w0 = (float)v0->v + (float)v0->tcy * 0.5f;
-		float u1 = (float)v1->u + (float)v1->tcx * 0.5f;
-		float w1 = (float)v1->v + (float)v1->tcy * 0.5f;
-		float u2 = (float)v2->u + (float)v2->tcx * 0.5f;
-		float w2 = (float)v2->v + (float)v2->tcy * 0.5f;
+		int iu0 = ((int)v0->u << 4) + ((int)v0->tcx << 3);
+		int iv0 = ((int)v0->v << 4) + ((int)v0->tcy << 3);
+		int iu1 = ((int)v1->u << 4) + ((int)v1->tcx << 3);
+		int iv1 = ((int)v1->v << 4) + ((int)v1->tcy << 3);
+		int iu2 = ((int)v2->u << 4) + ((int)v2->tcx << 3);
+		int iv2 = ((int)v2->v << 4) + ((int)v2->tcy << 3);
+		if (iu0 < 0) iu0 = 0;
+		if (iv0 < 0) iv0 = 0;
+		if (iu1 < 0) iu1 = 0;
+		if (iv1 < 0) iv1 = 0;
+		if (iu2 < 0) iu2 = 0;
+		if (iv2 < 0) iv2 = 0;
 
 		/* GS TFX_MODULATE natively treats 0x80 as 1.0x and 0xFF as ~2.0x, matching PS1! */
 		u64 c0 = GS_SETREG_RGBAQ(v0->r, v0->g, v0->b, 0x80, 0x00);
 		u64 c1 = GS_SETREG_RGBAQ(v1->r, v1->g, v1->b, 0x80, 0x00);
 		u64 c2 = GS_SETREG_RGBAQ(v2->r, v2->g, v2->b, 0x80, 0x00);
 
-		gsKit_prim_triangle_goraud_texture(
-		    s_gs, &tex,
-		    x0, y0, u0, w0,
-		    x1, y1, u1, w1,
-		    x2, y2, u2, w2,
-		    0,
-		    c0, c1, c2);
+		u64 *p_data = (u64 *)gsKit_heap_alloc(s_gs, 9, 9 * 16, GIF_AD);
+		if (p_data != NULL)
+		{
+			*p_data++ = GIF_TAG_AD(9);
+			*p_data++ = GIF_AD;
+			*p_data++ = c0;
+			*p_data++ = GS_RGBAQ;
+			*p_data++ = GS_SETREG_UV(iu0, iv0);
+			*p_data++ = GS_UV;
+			*p_data++ = GS_SETREG_XYZ2(ix0, iy0, 0);
+			*p_data++ = GS_XYZ2;
+			*p_data++ = c1;
+			*p_data++ = GS_RGBAQ;
+			*p_data++ = GS_SETREG_UV(iu1, iv1);
+			*p_data++ = GS_UV;
+			*p_data++ = GS_SETREG_XYZ2(ix1, iy1, 0);
+			*p_data++ = GS_XYZ2;
+			*p_data++ = c2;
+			*p_data++ = GS_RGBAQ;
+			*p_data++ = GS_SETREG_UV(iu2, iv2);
+			*p_data++ = GS_UV;
+			*p_data++ = GS_SETREG_XYZ2(ix2, iy2, 0);
+			*p_data++ = GS_XYZ2;
+		}
 	}
 }
 
