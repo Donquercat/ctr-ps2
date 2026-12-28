@@ -1,12 +1,15 @@
 #include <common.h>
 
 #ifdef CTR_PS2_INTERP60
-typedef struct
+#ifndef PS2_INTERP_CAM_MID_DEFINED
+#define PS2_INTERP_CAM_MID_DEFINED
+typedef struct PS2InterpCamMid
 {
 	int valid;
 	float pos[3];
 	s16 camMat[3][3];
 } PS2InterpCamMid;
+#endif
 
 extern int g_ps2InterpSubframe;
 extern PS2InterpCamMid g_ps2InterpCamMid[4];

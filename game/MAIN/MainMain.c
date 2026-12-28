@@ -264,12 +264,15 @@ int g_ps2InterpSubframe = 0;
 int g_ps2InterpActive = 0;
 
 /* Sub-angle 12-bit camera matrix + float position midpoint for jitter-free 60 FPS ground/world */
-typedef struct
+#ifndef PS2_INTERP_CAM_MID_DEFINED
+#define PS2_INTERP_CAM_MID_DEFINED
+typedef struct PS2InterpCamMid
 {
 	int valid;
 	float pos[3];
 	s16 camMat[3][3];
 } PS2InterpCamMid;
+#endif
 
 PS2InterpCamMid g_ps2InterpCamMid[4];
 
