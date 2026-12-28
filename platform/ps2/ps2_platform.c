@@ -187,6 +187,18 @@ void Platform_EndScene(void)
 				       (unsigned)(s_profAccumTpUp / s_profFrameCount),
 				       (unsigned)(s_profAccumClutUp / s_profFrameCount));
 				fflush(stdout);
+				{
+					FILE *pf = fopen("host:ps2_perf.txt", "a");
+					if (pf != NULL)
+					{
+						fprintf(pf, "[CTR PS2 PERF] fps=%.1f | frame=%.1fms (draw=%.1fms audio=%.1fms swap=%.1fms) | tris=%u tpUp=%u clutUp=%u\n",
+						        fps, avgFrameMs, avgSceneMs, avgAudioMs, avgSwapMs,
+						        (unsigned)(s_profAccumTris / s_profFrameCount),
+						        (unsigned)(s_profAccumTpUp / s_profFrameCount),
+						        (unsigned)(s_profAccumClutUp / s_profFrameCount));
+						fclose(pf);
+					}
+				}
 				s_profFrameCount = 0;
 				s_profAccumFrameTicks = 0;
 				s_profAccumSceneTicks = 0;

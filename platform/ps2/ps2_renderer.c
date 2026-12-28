@@ -75,7 +75,9 @@ static GSGLOBAL *s_gs = NULL;
 /* 1 MiB PS1 VRAM mirror in EE RAM (64-byte aligned for DMA) */
 static u16 s_ps1Vram[VRAM_WIDTH * VRAM_HEIGHT] __attribute__((aligned(64)));
 static u32 s_tpageGen[PS2_TPAGE_COUNT];
-static u32 s_clutRowGen[VRAM_HEIGHT];
+/* Track CLUT dirty generations per (row, 256px horizontal band) so framebuffer clears
+ * in x=0..511 NEVER invalidate CLUTs living in x=512..1023! */
+static u32 s_clutZoneGen[VRAM_HEIGHT][4];
 static u32 s_vramGenCounter = 1;
 
 /* Staging buffers in EE RAM (64-byte aligned, flushed via SyncDCache before DMA) */
@@ -191,10 +193,19 @@ internal void PS2Renderer_MarkVRAMDirty(int x, int y, int w, int h)
 
 	s_vramGenCounter++;
 
-	/* Mark CLUT rows */
+	/* Mark overlapping CLUT zones (4 horizontal bands of 256 halfwords each) */
+	int z0 = x >> 8;
+	int z1 = (x + w - 1) >> 8;
+	if (z1 > 3)
+	{
+		z1 = 3;
+	}
 	for (int row = y; row < y + h; row++)
 	{
-		s_clutRowGen[row] = s_vramGenCounter;
+		for (int z = z0; z <= z1; z++)
+		{
+			s_clutZoneGen[row][z] = s_vramGenCounter;
+		}
 	}
 
 	/* Mark overlapping PS1 TPages (16 cols x 2 rows of 64x256 16-bit halfwords) */
@@ -465,7 +476,18 @@ internal PS2ClutSlot *PS2Renderer_GetOrUploadClut(s16 clut, TexFormat fmt, int s
 {
 	int clutX = (clut & 0x3f) << 4;
 	int clutY = (clut >> 6) & 0x1ff;
-	u32 curGen = s_clutRowGen[clutY];
+	int z0 = clutX >> 8;
+	int clutW = (fmt == TF_4_BIT) ? 16 : 256;
+	int z1 = (clutX + clutW - 1) >> 8;
+	if (z1 > 3)
+	{
+		z1 = 3;
+	}
+	u32 curGen = s_clutZoneGen[clutY][z0];
+	if ((z1 != z0) && (s_clutZoneGen[clutY][z1] > curGen))
+	{
+		curGen = s_clutZoneGen[clutY][z1];
+	}
 	int bestIdx = 0;
 	u32 oldestTick = 0xffffffffu;
 
@@ -634,7 +656,10 @@ int NativeRenderer_InitialisePSX(void)
 	}
 	for (int i = 0; i < VRAM_HEIGHT; i++)
 	{
-		s_clutRowGen[i] = s_vramGenCounter;
+		s_clutZoneGen[i][0] = s_vramGenCounter;
+		s_clutZoneGen[i][1] = s_vramGenCounter;
+		s_clutZoneGen[i][2] = s_vramGenCounter;
+		s_clutZoneGen[i][3] = s_vramGenCounter;
 	}
 	return 1;
 }
