@@ -36,11 +36,13 @@ GTERegisters gteRegs;
 #define CV3(n)        (n < 3 ? gteRegs.CP2C.p[(n << 3) + 7].sd : 0)
 
 #if defined(CTR_PS2)
-/* Native PS2 sub-pixel precision (PGXP-style 1/16th PS1 pixel) to eliminate vertex wobble at 640x480 */
-u8 g_ps2GteSubpix[3] = {0, 0, 0};
-u8 g_ps2SubpixVal[65536];
-u16 g_ps2SubpixGen[65536];
-u16 g_ps2SubpixFrameGen = 1;
+/* Native PS2 collision-free 12.4 float sub-pixel precision (eliminates wobble & seam gaps at 640x480) */
+#define PS2_SUBPIX_TABLE_SIZE 131072u
+u32 g_ps2GteSubpixXY[3] = {0, 0, 0};
+u8 g_ps2GteSubpixValid[3] = {0, 0, 0};
+u32 g_ps2SubpixXY[PS2_SUBPIX_TABLE_SIZE];
+u32 g_ps2SubpixTag[PS2_SUBPIX_TABLE_SIZE];
+u32 g_ps2SubpixFrameGen = 1;
 #endif
 
 global_variable int m_sf;
@@ -344,15 +346,149 @@ internal int GTE_RotTransPers(int idx, int lm)
 	int h_over_sz3 = Lm_E(gte_divide(C2_H, C2_SZ3));
 	C2_SXY0 = C2_SXY1;
 	C2_SXY1 = C2_SXY2;
-	C2_SX2 = Lm_G1(F((s64)C2_OFX + ((s64)C2_IR1 * h_over_sz3)) >> 16);
-	C2_SY2 = Lm_G2(F((s64)C2_OFY + ((s64)C2_IR2 * h_over_sz3)) >> 16);
+	s64 fx = F((s64)C2_OFX + ((s64)C2_IR1 * h_over_sz3));
+	s64 fy = F((s64)C2_OFY + ((s64)C2_IR2 * h_over_sz3));
+	C2_SX2 = Lm_G1(fx >> 16);
+	C2_SY2 = Lm_G2(fy >> 16);
+#if defined(CTR_PS2)
+	{
+		s32 sx16 = (s32)(fx >> 12);
+		s32 sy16 = (s32)(fy >> 12);
+		if (sx16 > 16368) sx16 = 16368;
+		else if (sx16 < -16384) sx16 = -16384;
+		if (sy16 > 16368) sy16 = 16368;
+		else if (sy16 < -16384) sy16 = -16384;
+		g_ps2GteSubpixXY[0] = g_ps2GteSubpixXY[1];
+		g_ps2GteSubpixXY[1] = g_ps2GteSubpixXY[2];
+		g_ps2GteSubpixValid[0] = g_ps2GteSubpixValid[1];
+		g_ps2GteSubpixValid[1] = g_ps2GteSubpixValid[2];
+		g_ps2GteSubpixXY[2] = ((u32)(u16)(s16)sx16) | (((u32)(u16)(s16)sy16) << 16);
+		g_ps2GteSubpixValid[2] = 1;
+	}
+#endif
 
 	return h_over_sz3;
 }
 
-/* Dedicated no-switch fast paths for the hottest GTE ops on PS2 (sf=1, lm=0) */
+/* Dedicated hardware-FPU fast paths for the hottest GTE ops on PS2 (sf=1, lm=0).
+ * Keeps full floating-point view coordinates and hardware div.s for 12.4 sub-pixel
+ * screen coordinates (zero vertex wobble, zero T-junction rounding error) while
+ * maintaining exact PS1 integer registers and overflow flags for game logic/culling.
+ * All float->int conversions use signed s32 (single-cycle cvt.w.s, zero libgcc calls). */
 void GTE_FastRTPT_SF1_LM0(void)
 {
+#if defined(CTR_PS2)
+	const float inv4096 = 1.0f / 4096.0f;
+	const float fR11 = (float)C2_R11 * inv4096, fR12 = (float)C2_R12 * inv4096, fR13 = (float)C2_R13 * inv4096;
+	const float fR21 = (float)C2_R21 * inv4096, fR22 = (float)C2_R22 * inv4096, fR23 = (float)C2_R23 * inv4096;
+	const float fR31 = (float)C2_R31 * inv4096, fR32 = (float)C2_R32 * inv4096, fR33 = (float)C2_R33 * inv4096;
+	const float fTx = (float)C2_TRX;
+	const float fTy = (float)C2_TRY;
+	const float fTz = (float)C2_TRZ;
+	const u32 hVal = (u32)(u16)C2_H;
+	const float fH16 = (float)(s32)hVal * 16.0f;
+	const float fOfx16 = (float)C2_OFX * inv4096;
+	const float fOfy16 = (float)C2_OFY * inv4096;
+	u32 flag = 0;
+
+	const u16 sz0 = C2_SZ3;
+	u16 szArr[3];
+	s32 mac1 = 0, mac2 = 0, mac3 = 0;
+	s32 ir1 = 0, ir2 = 0, ir3 = 0;
+	u32 sxyOut[3];
+	float lastInvZ16 = 0.0f;
+	int lastDivOverflow = 0;
+
+	for (int v = 0; v < 3; v++)
+	{
+		const float fvx = (float)gteRegs.CP2D.p[v << 1].sw.l;
+		const float fvy = (float)gteRegs.CP2D.p[v << 1].sw.h;
+		const float fvz = (float)gteRegs.CP2D.p[(v << 1) + 1].sw.l;
+
+		const float cx = fTx + fR11 * fvx + fR12 * fvy + fR13 * fvz;
+		const float cy = fTy + fR21 * fvx + fR22 * fvy + fR23 * fvz;
+		const float cz = fTz + fR31 * fvx + fR32 * fvy + fR33 * fvz;
+
+		mac1 = (s32)cx;
+		mac2 = (s32)cy;
+		mac3 = (s32)cz;
+
+		ir1 = mac1;
+		if (ir1 > 0x7fff) { flag |= (1u << 31) | (1u << 24); ir1 = 0x7fff; }
+		else if (ir1 < -0x8000) { flag |= (1u << 31) | (1u << 24); ir1 = -0x8000; }
+
+		ir2 = mac2;
+		if (ir2 > 0x7fff) { flag |= (1u << 31) | (1u << 23); ir2 = 0x7fff; }
+		else if (ir2 < -0x8000) { flag |= (1u << 31) | (1u << 23); ir2 = -0x8000; }
+
+		ir3 = mac3;
+		if (ir3 > 0x7fff) { flag |= (1u << 22); ir3 = 0x7fff; }
+		else if (ir3 < -0x8000) { flag |= (1u << 22); ir3 = -0x8000; }
+
+		s32 szTmp = mac3;
+		if (szTmp > 0xffff) { flag |= (1u << 31) | (1u << 18); szTmp = 0xffff; }
+		else if (szTmp < 0) { flag |= (1u << 31) | (1u << 18); szTmp = 0; }
+		const u16 szCur = (u16)szTmp;
+		szArr[v] = szCur;
+
+		float invZ16;
+		int divOv = 0;
+		if ((hVal < ((u32)szCur << 1)) && (cz > 0.5f))
+		{
+			invZ16 = fH16 / cz;
+		}
+		else
+		{
+			flag |= (1u << 31) | (1u << 17);
+			invZ16 = 31.999755859375f; /* 0x1ffff / 4096.0f */
+			divOv = 1;
+		}
+		lastInvZ16 = invZ16;
+		lastDivOverflow = divOv;
+
+		float fsx16 = fOfx16 + cx * invZ16;
+		float fsy16 = fOfy16 + cy * invZ16;
+
+		s32 sx16, sy16;
+		if (fsx16 > 16368.0f) { flag |= (1u << 31) | (1u << 14); sx16 = 16368; }
+		else if (fsx16 < -16384.0f) { flag |= (1u << 31) | (1u << 14); sx16 = -16384; }
+		else { sx16 = (s32)(fsx16 + 16384.5f) - 16384; }
+
+		if (fsy16 > 16368.0f) { flag |= (1u << 31) | (1u << 13); sy16 = 16368; }
+		else if (fsy16 < -16384.0f) { flag |= (1u << 31) | (1u << 13); sy16 = -16384; }
+		else { sy16 = (s32)(fsy16 + 16384.5f) - 16384; }
+
+		const s32 sx = sx16 >> 4;
+		const s32 sy = sy16 >> 4;
+		sxyOut[v] = ((u32)(u16)(s16)sx) | (((u32)(u16)(s16)sy) << 16);
+		g_ps2GteSubpixXY[v] = ((u32)(u16)(s16)sx16) | (((u32)(u16)(s16)sy16) << 16);
+		g_ps2GteSubpixValid[v] = 1;
+	}
+
+	C2_MAC1 = mac1;
+	C2_MAC2 = mac2;
+	C2_MAC3 = mac3;
+	C2_IR1 = (s16)ir1;
+	C2_IR2 = (s16)ir2;
+	C2_IR3 = (s16)ir3;
+	C2_SZ0 = sz0;
+	C2_SZ1 = szArr[0];
+	C2_SZ2 = szArr[1];
+	C2_SZ3 = szArr[2];
+	C2_SXY0 = sxyOut[0];
+	C2_SXY1 = sxyOut[1];
+	C2_SXY2 = sxyOut[2];
+
+	s32 h_over_sz3 = lastDivOverflow ? 0x1ffff : (s32)(lastInvZ16 * 4096.0f);
+	if (h_over_sz3 > 0x1ffff) h_over_sz3 = 0x1ffff;
+	const s64 fdp = (s64)C2_DQB + ((s64)C2_DQA * h_over_sz3);
+	C2_MAC0 = (s32)fdp;
+	s32 ir0 = (s32)(fdp >> 12);
+	if (ir0 > 0x1000) { flag |= (1u << 12); ir0 = 0x1000; }
+	else if (ir0 < 0) { flag |= (1u << 12); ir0 = 0; }
+	C2_IR0 = (s16)ir0;
+	C2_FLAG = flag;
+#else
 	const s32 r11 = C2_R11, r12 = C2_R12, r13 = C2_R13;
 	const s32 r21 = C2_R21, r22 = C2_R22, r23 = C2_R23;
 	const s32 r31 = C2_R31, r32 = C2_R32, r33 = C2_R33;
@@ -410,26 +546,13 @@ void GTE_FastRTPT_SF1_LM0(void)
 
 		const s64 fx = ofx + (s64)ir1 * h_over_sz3;
 		s32 sx = (s32)(fx >> 16);
-#if defined(CTR_PS2)
-		u8 subX = (u8)((fx >> 12) & 0xFu);
-		if (sx > 0x3ff) { flag |= (1u << 31) | (1u << 14); sx = 0x3ff; subX = 0; }
-		else if (sx < -0x400) { flag |= (1u << 31) | (1u << 14); sx = -0x400; subX = 0; }
-#else
 		if (sx > 0x3ff) { flag |= (1u << 31) | (1u << 14); sx = 0x3ff; }
 		else if (sx < -0x400) { flag |= (1u << 31) | (1u << 14); sx = -0x400; }
-#endif
 
 		const s64 fy = ofy + (s64)ir2 * h_over_sz3;
 		s32 sy = (s32)(fy >> 16);
-#if defined(CTR_PS2)
-		u8 subY = (u8)((fy >> 12) & 0xFu);
-		if (sy > 0x3ff) { flag |= (1u << 31) | (1u << 13); sy = 0x3ff; subY = 0; }
-		else if (sy < -0x400) { flag |= (1u << 31) | (1u << 13); sy = -0x400; subY = 0; }
-		g_ps2GteSubpix[v] = subX | (u8)(subY << 4);
-#else
 		if (sy > 0x3ff) { flag |= (1u << 31) | (1u << 13); sy = 0x3ff; }
 		else if (sy < -0x400) { flag |= (1u << 31) | (1u << 13); sy = -0x400; }
-#endif
 
 		sxyOut[v] = ((u32)(u16)(s16)sx) | (((u32)(u16)(s16)sy) << 16);
 	}
@@ -455,10 +578,120 @@ void GTE_FastRTPT_SF1_LM0(void)
 	else if (ir0 < 0) { flag |= (1u << 12); ir0 = 0; }
 	C2_IR0 = (s16)ir0;
 	C2_FLAG = flag;
+#endif
 }
+
+#if defined(CTR_PS2)
+internal inline void GTE_FastRTPS_FloatCommon_PS2(float fvx, float fvy, float fvz)
+{
+	const float inv4096 = 1.0f / 4096.0f;
+	u32 flag = 0;
+
+	const float cx = (float)C2_TRX + ((float)C2_R11 * fvx + (float)C2_R12 * fvy + (float)C2_R13 * fvz) * inv4096;
+	const float cy = (float)C2_TRY + ((float)C2_R21 * fvx + (float)C2_R22 * fvy + (float)C2_R23 * fvz) * inv4096;
+	const float cz = (float)C2_TRZ + ((float)C2_R31 * fvx + (float)C2_R32 * fvy + (float)C2_R33 * fvz) * inv4096;
+
+	const s32 mac1 = (s32)cx;
+	const s32 mac2 = (s32)cy;
+	const s32 mac3 = (s32)cz;
+	C2_MAC1 = mac1;
+	C2_MAC2 = mac2;
+	C2_MAC3 = mac3;
+
+	s32 ir1 = mac1;
+	if (ir1 > 0x7fff) { flag |= (1u << 31) | (1u << 24); ir1 = 0x7fff; }
+	else if (ir1 < -0x8000) { flag |= (1u << 31) | (1u << 24); ir1 = -0x8000; }
+	s32 ir2 = mac2;
+	if (ir2 > 0x7fff) { flag |= (1u << 31) | (1u << 23); ir2 = 0x7fff; }
+	else if (ir2 < -0x8000) { flag |= (1u << 31) | (1u << 23); ir2 = -0x8000; }
+	s32 ir3 = mac3;
+	if (ir3 > 0x7fff) { flag |= (1u << 22); ir3 = 0x7fff; }
+	else if (ir3 < -0x8000) { flag |= (1u << 22); ir3 = -0x8000; }
+	C2_IR1 = (s16)ir1;
+	C2_IR2 = (s16)ir2;
+	C2_IR3 = (s16)ir3;
+
+	s32 szTmp = mac3;
+	if (szTmp > 0xffff) { flag |= (1u << 31) | (1u << 18); szTmp = 0xffff; }
+	else if (szTmp < 0) { flag |= (1u << 31) | (1u << 18); szTmp = 0; }
+	const u16 szCur = (u16)szTmp;
+	C2_SZ0 = C2_SZ1;
+	C2_SZ1 = C2_SZ2;
+	C2_SZ2 = C2_SZ3;
+	C2_SZ3 = szCur;
+
+	const u32 hVal = (u32)(u16)C2_H;
+	float invZ16;
+	int divOv = 0;
+	if ((hVal < ((u32)szCur << 1)) && (cz > 0.5f))
+	{
+		invZ16 = ((float)(s32)hVal * 16.0f) / cz;
+	}
+	else
+	{
+		flag |= (1u << 31) | (1u << 17);
+		invZ16 = 31.999755859375f;
+		divOv = 1;
+	}
+
+	const float fsx16 = (float)C2_OFX * inv4096 + cx * invZ16;
+	const float fsy16 = (float)C2_OFY * inv4096 + cy * invZ16;
+
+	s32 sx16, sy16;
+	if (fsx16 > 16368.0f) { flag |= (1u << 31) | (1u << 14); sx16 = 16368; }
+	else if (fsx16 < -16384.0f) { flag |= (1u << 31) | (1u << 14); sx16 = -16384; }
+	else { sx16 = (s32)(fsx16 + 16384.5f) - 16384; }
+
+	if (fsy16 > 16368.0f) { flag |= (1u << 31) | (1u << 13); sy16 = 16368; }
+	else if (fsy16 < -16384.0f) { flag |= (1u << 31) | (1u << 13); sy16 = -16384; }
+	else { sy16 = (s32)(fsy16 + 16384.5f) - 16384; }
+
+	g_ps2GteSubpixXY[0] = g_ps2GteSubpixXY[1];
+	g_ps2GteSubpixXY[1] = g_ps2GteSubpixXY[2];
+	g_ps2GteSubpixValid[0] = g_ps2GteSubpixValid[1];
+	g_ps2GteSubpixValid[1] = g_ps2GteSubpixValid[2];
+	g_ps2GteSubpixXY[2] = ((u32)(u16)(s16)sx16) | (((u32)(u16)(s16)sy16) << 16);
+	g_ps2GteSubpixValid[2] = 1;
+
+	const s32 sx = sx16 >> 4;
+	const s32 sy = sy16 >> 4;
+	C2_SXY0 = C2_SXY1;
+	C2_SXY1 = C2_SXY2;
+	C2_SXY2 = ((u32)(u16)(s16)sx) | (((u32)(u16)(s16)sy) << 16);
+
+	s32 h_over_sz3 = divOv ? 0x1ffff : (s32)(invZ16 * 4096.0f);
+	if (h_over_sz3 > 0x1ffff) h_over_sz3 = 0x1ffff;
+	const s64 fdp = (s64)C2_DQB + ((s64)C2_DQA * h_over_sz3);
+	C2_MAC0 = (s32)fdp;
+	s32 ir0 = (s32)(fdp >> 12);
+	if (ir0 > 0x1000) { flag |= (1u << 12); ir0 = 0x1000; }
+	else if (ir0 < 0) { flag |= (1u << 12); ir0 = 0; }
+	C2_IR0 = (s16)ir0;
+	C2_FLAG = flag;
+}
+
+void GTE_FastRTPS_Midpoint_PS2(const s16 *posA, const s16 *posB, s16 *dstPosOut)
+{
+	const s32 mx2 = (s32)posA[0] + (s32)posB[0];
+	const s32 my2 = (s32)posA[1] + (s32)posB[1];
+	const s32 mz2 = (s32)posA[2] + (s32)posB[2];
+	dstPosOut[0] = (s16)(mx2 >> 1);
+	dstPosOut[1] = (s16)(my2 >> 1);
+	dstPosOut[2] = (s16)(mz2 >> 1);
+	C2_VX0 = dstPosOut[0];
+	C2_VY0 = dstPosOut[1];
+	C2_VZ0 = dstPosOut[2];
+	/* Project exact 3D midpoint (preserving .5 world units!) so subdivided edges lie
+	 * mathematically on the neighbor's un-subdivided edge with ZERO T-junction gaps! */
+	GTE_FastRTPS_FloatCommon_PS2((float)mx2 * 0.5f, (float)my2 * 0.5f, (float)mz2 * 0.5f);
+}
+#endif
 
 void GTE_FastRTPS_SF1_LM0(void)
 {
+#if defined(CTR_PS2)
+	GTE_FastRTPS_FloatCommon_PS2((float)C2_VX0, (float)C2_VY0, (float)C2_VZ0);
+#else
 	const s32 vx = C2_VX0;
 	const s32 vy = C2_VY0;
 	const s32 vz = C2_VZ0;
@@ -504,28 +737,13 @@ void GTE_FastRTPS_SF1_LM0(void)
 
 	const s64 fx = (s64)C2_OFX + (s64)ir1 * h_over_sz3;
 	s32 sx = (s32)(fx >> 16);
-#if defined(CTR_PS2)
-	u8 subX = (u8)((fx >> 12) & 0xFu);
-	if (sx > 0x3ff) { flag |= (1u << 31) | (1u << 14); sx = 0x3ff; subX = 0; }
-	else if (sx < -0x400) { flag |= (1u << 31) | (1u << 14); sx = -0x400; subX = 0; }
-#else
 	if (sx > 0x3ff) { flag |= (1u << 31) | (1u << 14); sx = 0x3ff; }
 	else if (sx < -0x400) { flag |= (1u << 31) | (1u << 14); sx = -0x400; }
-#endif
 
 	const s64 fy = (s64)C2_OFY + (s64)ir2 * h_over_sz3;
 	s32 sy = (s32)(fy >> 16);
-#if defined(CTR_PS2)
-	u8 subY = (u8)((fy >> 12) & 0xFu);
-	if (sy > 0x3ff) { flag |= (1u << 31) | (1u << 13); sy = 0x3ff; subY = 0; }
-	else if (sy < -0x400) { flag |= (1u << 31) | (1u << 13); sy = -0x400; subY = 0; }
-	g_ps2GteSubpix[0] = g_ps2GteSubpix[1];
-	g_ps2GteSubpix[1] = g_ps2GteSubpix[2];
-	g_ps2GteSubpix[2] = subX | (u8)(subY << 4);
-#else
 	if (sy > 0x3ff) { flag |= (1u << 31) | (1u << 13); sy = 0x3ff; }
 	else if (sy < -0x400) { flag |= (1u << 31) | (1u << 13); sy = -0x400; }
-#endif
 
 	C2_SXY0 = C2_SXY1;
 	C2_SXY1 = C2_SXY2;
@@ -538,6 +756,7 @@ void GTE_FastRTPS_SF1_LM0(void)
 	else if (ir0 < 0) { flag |= (1u << 12); ir0 = 0; }
 	C2_IR0 = (s16)ir0;
 	C2_FLAG = flag;
+#endif
 }
 
 void GTE_FastRT_TR_V0(void)

@@ -263,6 +263,16 @@ extern u64 g_ps2ProfLogicTicks;
 int g_ps2InterpSubframe = 0;
 int g_ps2InterpActive = 0;
 
+/* Sub-angle 12-bit camera matrix + float position midpoint for jitter-free 60 FPS ground/world */
+typedef struct
+{
+	int valid;
+	float pos[3];
+	s16 camMat[3][3];
+} PS2InterpCamMid;
+
+PS2InterpCamMid g_ps2InterpCamMid[4];
+
 typedef struct
 {
 	struct Instance *inst;
@@ -333,6 +343,11 @@ static void PS2Interp_ApplyMidpoint(struct GameTracker *gGT)
 {
 	PS2Interp_CaptureSnap(gGT, &s_interpCurr);
 
+	for (int p = 0; p < 4; p++)
+	{
+		g_ps2InterpCamMid[p].valid = 0;
+	}
+
 	/* 1. Interpolate cameras (skip if teleported > 1024 units in 1 tick, e.g. camera cut/respawn) */
 	int nPlyr = s_interpCurr.numPlayers;
 	if (nPlyr > s_interpPrev.numPlayers)
@@ -354,6 +369,40 @@ static void PS2Interp_ApplyMidpoint(struct GameTracker *gGT)
 			gGT->pushBuffer[p].rot.x = PS2Interp_AngleMid(s_interpPrev.camRot[p].x, s_interpCurr.camRot[p].x);
 			gGT->pushBuffer[p].rot.y = PS2Interp_AngleMid(s_interpPrev.camRot[p].y, s_interpCurr.camRot[p].y);
 			gGT->pushBuffer[p].rot.z = PS2Interp_AngleMid(s_interpPrev.camRot[p].z, s_interpCurr.camRot[p].z);
+
+			/* Compute exact 12-bit orthonormal midpoint rotation matrix to eliminate integer-angle camera jitter */
+			MATRIX prevM, currM;
+			ConvertRotToMatrix(&prevM, &s_interpPrev.camRot[p]);
+			ConvertRotToMatrix(&currM, &s_interpCurr.camRot[p]);
+			int validMat = 1;
+			for (int r = 0; r < 3; r++)
+			{
+				float a0 = 0.5f * ((float)prevM.m[r][0] + (float)currM.m[r][0]);
+				float a1 = 0.5f * ((float)prevM.m[r][1] + (float)currM.m[r][1]);
+				float a2 = 0.5f * ((float)prevM.m[r][2] + (float)currM.m[r][2]);
+				float len2 = a0 * a0 + a1 * a1 + a2 * a2;
+				if (len2 < 1000000.0f)
+				{
+					validMat = 0;
+					break;
+				}
+				/* Fast 2-step Newton-Raphson invSqrt to avoid libm sqrtf overhead */
+				float invLen = 1.0f / 4096.0f;
+				float x = len2 * (1.0f / 16777216.0f);
+				float y = 1.5f - 0.5f * x;
+				y = y * (1.5f - 0.5f * x * y * y);
+				invLen = y;
+				g_ps2InterpCamMid[p].camMat[r][0] = (s16)(a0 * invLen + (a0 >= 0.0f ? 0.5f : -0.5f));
+				g_ps2InterpCamMid[p].camMat[r][1] = (s16)(a1 * invLen + (a1 >= 0.0f ? 0.5f : -0.5f));
+				g_ps2InterpCamMid[p].camMat[r][2] = (s16)(a2 * invLen + (a2 >= 0.0f ? 0.5f : -0.5f));
+			}
+			if (validMat)
+			{
+				g_ps2InterpCamMid[p].pos[0] = 0.5f * ((float)prevP.x + (float)currP.x);
+				g_ps2InterpCamMid[p].pos[1] = 0.5f * ((float)prevP.y + (float)currP.y);
+				g_ps2InterpCamMid[p].pos[2] = 0.5f * ((float)prevP.z + (float)currP.z);
+				g_ps2InterpCamMid[p].valid = 1;
+			}
 		}
 	}
 

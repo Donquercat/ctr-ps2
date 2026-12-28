@@ -56,7 +56,8 @@ static void RenderBucket_LoadPrimRTPS(struct RenderBucketDrawContext *ctx, int r
 		u32 sxy0 = MFC2(12);
 		u32 sz1 = MFC2(17);
 #if defined(CTR_PS2)
-		u8 sp0 = g_ps2GteSubpix[0];
+		u32 sp0XY = g_ps2GteSubpixXY[0];
+		u8 sp0Valid = g_ps2GteSubpixValid[0];
 #endif
 
 		// NOTE(aalhendi): Source-backs DrawFunc_Normal's bit30 continuation
@@ -65,7 +66,8 @@ static void RenderBucket_LoadPrimRTPS(struct RenderBucketDrawContext *ctx, int r
 		MTC2(sxy0, 13);
 		MTC2(sz1, 18);
 #if defined(CTR_PS2)
-		g_ps2GteSubpix[1] = sp0;
+		g_ps2GteSubpixXY[1] = sp0XY;
+		g_ps2GteSubpixValid[1] = sp0Valid;
 #endif
 	}
 
@@ -83,6 +85,14 @@ static void RenderBucket_StoreProjectedRegs(struct RenderBucketProjectedRegs *re
 	regs->sz2 = MFC2(18);
 	regs->sxy2 = MFC2(14);
 	regs->sz3 = MFC2(19);
+#if defined(CTR_PS2)
+	regs->subpixXY[0] = g_ps2GteSubpixXY[0];
+	regs->subpixXY[1] = g_ps2GteSubpixXY[1];
+	regs->subpixXY[2] = g_ps2GteSubpixXY[2];
+	regs->subpixValid[0] = g_ps2GteSubpixValid[0];
+	regs->subpixValid[1] = g_ps2GteSubpixValid[1];
+	regs->subpixValid[2] = g_ps2GteSubpixValid[2];
+#endif
 }
 
 static void RenderBucket_LoadProjectedRegs(const struct RenderBucketProjectedRegs *regs)
@@ -93,6 +103,14 @@ static void RenderBucket_LoadProjectedRegs(const struct RenderBucketProjectedReg
 	MTC2(regs->sz2, 18);
 	MTC2(regs->sxy2, 14);
 	MTC2(regs->sz3, 19);
+#if defined(CTR_PS2)
+	g_ps2GteSubpixXY[0] = regs->subpixXY[0];
+	g_ps2GteSubpixXY[1] = regs->subpixXY[1];
+	g_ps2GteSubpixXY[2] = regs->subpixXY[2];
+	g_ps2GteSubpixValid[0] = regs->subpixValid[0];
+	g_ps2GteSubpixValid[1] = regs->subpixValid[1];
+	g_ps2GteSubpixValid[2] = regs->subpixValid[2];
+#endif
 }
 
 static int RenderBucket_RestoreProjectedRegsAndReturn(const struct RenderBucketProjectedRegs *regs, int ret)
@@ -447,6 +465,11 @@ static int RenderBucket_EmitGhostPacket(struct RenderBucketDrawContext *ctx, u32
 	mask->xy0 = xy0;
 	mask->xy1 = xy1;
 	mask->xy2 = xy2;
+#if defined(CTR_PS2)
+	PS2Subpix_StoreSlot(&mask->xy0, 0);
+	PS2Subpix_StoreSlot(&mask->xy1, 1);
+	PS2Subpix_StoreSlot(&mask->xy2, 2);
+#endif
 
 	if (!hasTexture)
 	{
@@ -460,6 +483,11 @@ static int RenderBucket_EmitGhostPacket(struct RenderBucketDrawContext *ctx, u32
 		packet->body.xy1 = xy1;
 		packet->body.color2 = (u32)MFC2(22);
 		packet->body.xy2 = xy2;
+#if defined(CTR_PS2)
+		PS2Subpix_StoreSlot(&packet->body.xy0, 0);
+		PS2Subpix_StoreSlot(&packet->body.xy1, 1);
+		PS2Subpix_StoreSlot(&packet->body.xy2, 2);
+#endif
 
 		RenderBucket_LinkPrimRaw(otEntry, packet, 0x0e000000);
 		ctx->primMem->cursor = packet + 1;
@@ -477,6 +505,11 @@ static int RenderBucket_EmitGhostPacket(struct RenderBucketDrawContext *ctx, u32
 		packet->body.color2 = (u32)MFC2(22);
 		packet->body.xy2 = xy2;
 		packet->body.uv2 = texWord2;
+#if defined(CTR_PS2)
+		PS2Subpix_StoreSlot(&packet->body.xy0, 0);
+		PS2Subpix_StoreSlot(&packet->body.xy1, 1);
+		PS2Subpix_StoreSlot(&packet->body.xy2, 2);
+#endif
 
 		RenderBucket_LinkPrimRaw(otEntry, packet, 0x0f000000);
 		ctx->primMem->cursor = packet + 1;

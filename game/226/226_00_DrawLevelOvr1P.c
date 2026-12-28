@@ -197,6 +197,9 @@ void DrawLevelOvr1P(void *LevRenderList, struct PushBuffer *pb, struct BSP *bspL
 	DrawLevelOvr1P_SetListHandlersSeedRenderedCursor(1);
 	DrawLevelOvr1P_SeedEntryScratchPointers(renderList, pb);
 	DrawLevelOvr1P_SetEntryGteAndCameraScratch(pb);
+#if defined(CTR_PS2)
+	DrawLevelOvr1P_CacheFastMempack();
+#endif
 	DrawLevelOvr1P_ClearProjectedScratch();
 	DrawLevelOvr1P_CopyScratchInitTable();
 

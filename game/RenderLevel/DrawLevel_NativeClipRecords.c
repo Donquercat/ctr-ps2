@@ -168,6 +168,11 @@ static u32 DrawLevelOvr1P_StoreClipRecordUvScratch(const struct DrawLevelOvr1PSc
 	}
 }
 
+#if defined(CTR_PS2)
+static u32 s_clipEmitSubpixXY[4];
+static u8 s_clipEmitSubpixValid[4];
+#endif
+
 static void DrawLevelOvr1P_WriteClipRecordGT3(POLY_GT3 *poly, const struct DrawLevelOvr1PScratchVertex *emit, u32 code, u32 uv0, u32 uv1, u32 uv2)
 {
 	CtrGpu_WriteColorCode(&poly->r0, DrawLevelOvr1P_GetClipRecordColorCode(&emit[0], code));
@@ -180,9 +185,9 @@ static void DrawLevelOvr1P_WriteClipRecordGT3(POLY_GT3 *poly, const struct DrawL
 	CtrGpu_WritePackedXY(&poly->x2, DrawLevelOvr1P_PackProjectedSxy(&emit[2]));
 	CtrGpu_WritePackedUVWord(&poly->u2, uv2);
 #if defined(CTR_PS2)
-	PS2Subpix_Store(&poly->x0, PS2Subpix_Load(&emit[0].posScreen[0]));
-	PS2Subpix_Store(&poly->x1, PS2Subpix_Load(&emit[1].posScreen[0]));
-	PS2Subpix_Store(&poly->x2, PS2Subpix_Load(&emit[2].posScreen[0]));
+	if (s_clipEmitSubpixValid[0]) PS2Subpix_StoreXY(&poly->x0, s_clipEmitSubpixXY[0]);
+	if (s_clipEmitSubpixValid[1]) PS2Subpix_StoreXY(&poly->x1, s_clipEmitSubpixXY[1]);
+	if (s_clipEmitSubpixValid[2]) PS2Subpix_StoreXY(&poly->x2, s_clipEmitSubpixXY[2]);
 #endif
 }
 
@@ -193,7 +198,7 @@ static void DrawLevelOvr1P_WriteClipRecordGT4(POLY_GT4 *poly, const struct DrawL
 	CtrGpu_WritePackedXY(&poly->x3, DrawLevelOvr1P_PackProjectedSxy(&emit[3]));
 	CtrGpu_WritePackedUVWord(&poly->u3, DrawLevelOvr1P_GetClipRecordSignedUvWord(&emit[3]));
 #if defined(CTR_PS2)
-	PS2Subpix_Store(&poly->x3, PS2Subpix_Load(&emit[3].posScreen[0]));
+	if (s_clipEmitSubpixValid[3]) PS2Subpix_StoreXY(&poly->x3, s_clipEmitSubpixXY[3]);
 #endif
 }
 
@@ -239,7 +244,19 @@ static s32 DrawLevelOvr1P_ProjectClipRecordEmitVertices(struct DrawLevelOvr1PScr
 
 	CTR_GteLoadSV3(&source[0], &source[1], &source[2]);
 	gte_rtpt();
+#if defined(CTR_PS2)
+	CTR_GteStoreU32(&dst[0].posScreen[0], MFC2(12));
+	CTR_GteStoreU32(&dst[1].posScreen[0], MFC2(13));
+	CTR_GteStoreU32(&dst[2].posScreen[0], MFC2(14));
+	s_clipEmitSubpixXY[0] = g_ps2GteSubpixXY[0];
+	s_clipEmitSubpixXY[1] = g_ps2GteSubpixXY[1];
+	s_clipEmitSubpixXY[2] = g_ps2GteSubpixXY[2];
+	s_clipEmitSubpixValid[0] = g_ps2GteSubpixValid[0];
+	s_clipEmitSubpixValid[1] = g_ps2GteSubpixValid[1];
+	s_clipEmitSubpixValid[2] = g_ps2GteSubpixValid[2];
+#else
 	CTR_GteStoreSXY3(&dst[0].posScreen[0], &dst[1].posScreen[0], &dst[2].posScreen[0]);
+#endif
 	gte_nclip();
 	gte_stopz(&nclip);
 
@@ -247,7 +264,13 @@ static s32 DrawLevelOvr1P_ProjectClipRecordEmitVertices(struct DrawLevelOvr1PScr
 	{
 		CTR_GteLoadSV0(&source[3]);
 		gte_rtps();
+#if defined(CTR_PS2)
+		CTR_GteStoreU32(&dst[3].posScreen[0], MFC2(14));
+		s_clipEmitSubpixXY[3] = g_ps2GteSubpixXY[2];
+		s_clipEmitSubpixValid[3] = g_ps2GteSubpixValid[2];
+#else
 		CTR_GteStoreSXY(&dst[3].posScreen[0]);
+#endif
 	}
 
 	return nclip;
@@ -262,7 +285,13 @@ static void DrawLevelOvr1P_ProjectClipRecordEmitVertex(struct DrawLevelOvr1PScra
 
 	CTR_GteLoadSV0(&source);
 	gte_rtps();
+#if defined(CTR_PS2)
+	CTR_GteStoreU32(&dst->posScreen[0], MFC2(14));
+	s_clipEmitSubpixXY[3] = g_ps2GteSubpixXY[2];
+	s_clipEmitSubpixValid[3] = g_ps2GteSubpixValid[2];
+#else
 	CTR_GteStoreSXY(&dst->posScreen[0]);
+#endif
 }
 
 static int DrawLevelOvr1P_EmitClipRecordGT3(struct PushBuffer *pb, struct PrimMem *primMem, u32 *otEntry, const struct DrawLevelOvr1PScratchVertex *projected,

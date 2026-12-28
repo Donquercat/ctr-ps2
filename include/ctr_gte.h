@@ -22,12 +22,16 @@ static inline void CTR_GteRegisterReadDelay(void)
 
 static inline void CTR_GteStoreU32(void *dst, u32 value)
 {
+#if defined(CTR_PS2)
+	__builtin_memcpy(dst, &value, sizeof(u32));
+#else
 	u8 *bytes = (u8 *)dst;
 
 	bytes[0] = (u8)value;
 	bytes[1] = (u8)(value >> 8);
 	bytes[2] = (u8)(value >> 16);
 	bytes[3] = (u8)(value >> 24);
+#endif
 }
 
 static inline void CTR_GteLoadSV0(const SVECTOR *v)
@@ -107,22 +111,44 @@ static inline void CTR_GteLoadLVL(const s32 *v)
 }
 
 #if defined(CTR_PS2)
-extern u8 g_ps2GteSubpix[3];
-extern u8 g_ps2SubpixVal[65536];
-extern u16 g_ps2SubpixGen[65536];
-extern u16 g_ps2SubpixFrameGen;
+#define PS2_SUBPIX_TABLE_SIZE 131072u
+#define PS2_SUBPIX_TABLE_MASK (PS2_SUBPIX_TABLE_SIZE - 1u)
+extern u32 g_ps2GteSubpixXY[3];
+extern u8 g_ps2GteSubpixValid[3];
+extern u32 g_ps2SubpixXY[PS2_SUBPIX_TABLE_SIZE];
+extern u32 g_ps2SubpixTag[PS2_SUBPIX_TABLE_SIZE];
+extern u32 g_ps2SubpixFrameGen;
+extern void GTE_FastRTPS_Midpoint_PS2(const s16 *posA, const s16 *posB, s16 *dstPosOut);
 
-static inline void PS2Subpix_Store(const void *ptr, u8 val)
+static inline u32 PS2Subpix_MakeTag(const void *ptr)
 {
-	u32 idx = ((uintptr_t)ptr >> 2) & 0xFFFFu;
-	g_ps2SubpixVal[idx] = val;
-	g_ps2SubpixGen[idx] = g_ps2SubpixFrameGen;
+	return (g_ps2SubpixFrameGen << 15) | (u32)(((uintptr_t)ptr >> 19) & 0x7FFFu);
 }
 
-static inline u8 PS2Subpix_Load(const void *ptr)
+static inline void PS2Subpix_StoreXY(const void *ptr, u32 xy16)
 {
-	u32 idx = ((uintptr_t)ptr >> 2) & 0xFFFFu;
-	return (g_ps2SubpixGen[idx] == g_ps2SubpixFrameGen) ? g_ps2SubpixVal[idx] : 0u;
+	u32 idx = ((uintptr_t)ptr >> 2) & PS2_SUBPIX_TABLE_MASK;
+	g_ps2SubpixXY[idx] = xy16;
+	g_ps2SubpixTag[idx] = PS2Subpix_MakeTag(ptr);
+}
+
+static inline void PS2Subpix_StoreSlot(const void *ptr, int slot)
+{
+	if (g_ps2GteSubpixValid[slot])
+	{
+		PS2Subpix_StoreXY(ptr, g_ps2GteSubpixXY[slot]);
+	}
+}
+
+static inline int PS2Subpix_LoadXY(const void *ptr, u32 *xy16Out)
+{
+	u32 idx = ((uintptr_t)ptr >> 2) & PS2_SUBPIX_TABLE_MASK;
+	if (g_ps2SubpixTag[idx] == PS2Subpix_MakeTag(ptr))
+	{
+		*xy16Out = g_ps2SubpixXY[idx];
+		return 1;
+	}
+	return 0;
 }
 #endif
 
@@ -130,7 +156,7 @@ static inline void CTR_GteStoreSXY(void *xy)
 {
 	CTR_GteStoreU32(xy, MFC2(14));
 #if defined(CTR_PS2)
-	PS2Subpix_Store(xy, g_ps2GteSubpix[2]);
+	PS2Subpix_StoreSlot(xy, 2);
 #endif
 }
 
@@ -138,7 +164,7 @@ static inline void CTR_GteStoreSXY0(void *xy)
 {
 	CTR_GteStoreU32(xy, MFC2(12));
 #if defined(CTR_PS2)
-	PS2Subpix_Store(xy, g_ps2GteSubpix[0]);
+	PS2Subpix_StoreSlot(xy, 0);
 #endif
 }
 
@@ -146,7 +172,7 @@ static inline void CTR_GteStoreSXY1(void *xy)
 {
 	CTR_GteStoreU32(xy, MFC2(13));
 #if defined(CTR_PS2)
-	PS2Subpix_Store(xy, g_ps2GteSubpix[1]);
+	PS2Subpix_StoreSlot(xy, 1);
 #endif
 }
 
@@ -161,9 +187,9 @@ static inline void CTR_GteStoreSXY3(void *xy0, void *xy1, void *xy2)
 	CTR_GteStoreU32(xy1, MFC2(13));
 	CTR_GteStoreU32(xy2, MFC2(14));
 #if defined(CTR_PS2)
-	PS2Subpix_Store(xy0, g_ps2GteSubpix[0]);
-	PS2Subpix_Store(xy1, g_ps2GteSubpix[1]);
-	PS2Subpix_Store(xy2, g_ps2GteSubpix[2]);
+	PS2Subpix_StoreSlot(xy0, 0);
+	PS2Subpix_StoreSlot(xy1, 1);
+	PS2Subpix_StoreSlot(xy2, 2);
 #endif
 }
 

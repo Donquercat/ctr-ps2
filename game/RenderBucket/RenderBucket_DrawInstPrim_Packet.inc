@@ -9,7 +9,7 @@
 		CTR_WriteU32AlignedLE(_rbDst, MFC2(reg));                    \
 		if ((reg) >= 12 && (reg) <= 14)                              \
 		{                                                            \
-			PS2Subpix_Store(_rbDst, g_ps2GteSubpix[(reg) - 12]);     \
+			PS2Subpix_StoreSlot(_rbDst, (reg) - 12);                 \
 		}                                                            \
 	} while (0)
 #else

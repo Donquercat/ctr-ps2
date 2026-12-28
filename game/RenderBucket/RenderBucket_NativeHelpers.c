@@ -233,6 +233,10 @@ struct RenderBucketProjectedRegs
 	u32 sz2;
 	u32 sxy2;
 	u32 sz3;
+#if defined(CTR_PS2)
+	u32 subpixXY[3];
+	u8 subpixValid[3];
+#endif
 };
 
 struct RenderBucketDrawContext

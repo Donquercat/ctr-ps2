@@ -77,6 +77,66 @@ static u32 sDrawLevelOvr1P_PrimReserveBias;
 static u32 sDrawLevelOvr1P_MosaicReloadSpanOverride;
 static int sDrawLevelOvr1P_ListHandlersSeedRenderedCursor;
 
+#if defined(CTR_PS2)
+/* Dedicated scratchpad sub-pixel mirror (isolated from primMem table -> zero collisions!) */
+static u32 s_dlScratchSubpixXY[256];
+static u8 s_dlScratchSubpixValid[256];
+static u32 s_dlFastPackStart;
+static u32 s_dlFastPackEnd;
+static u32 s_dlFastPackBase;
+static int s_dlFastPackValid;
+
+static inline u32 DLSubpix_Idx(const void *ptr)
+{
+	return (u32)(((uintptr_t)ptr - (uintptr_t)CTR_SCRATCHPAD_PTR(u8, 0)) >> 2) & 0xFFu;
+}
+
+static inline void DLSubpix_StoreSlot(const void *ptr, int slot)
+{
+	u32 idx = DLSubpix_Idx(ptr);
+	s_dlScratchSubpixXY[idx] = g_ps2GteSubpixXY[slot];
+	s_dlScratchSubpixValid[idx] = g_ps2GteSubpixValid[slot];
+}
+
+static inline void DLSubpix_Copy(const void *dst, const void *src)
+{
+	u32 d = DLSubpix_Idx(dst);
+	u32 s = DLSubpix_Idx(src);
+	s_dlScratchSubpixXY[d] = s_dlScratchSubpixXY[s];
+	s_dlScratchSubpixValid[d] = s_dlScratchSubpixValid[s];
+}
+
+static inline void DLSubpix_PublishToPrim(const void *primXY, const void *scratchXY)
+{
+	u32 s = DLSubpix_Idx(scratchXY);
+	if (s_dlScratchSubpixValid[s])
+	{
+		PS2Subpix_StoreXY(primXY, s_dlScratchSubpixXY[s]);
+	}
+}
+
+static inline void DrawLevelOvr1P_CacheFastMempack(void)
+{
+	struct GameTracker *gGT = GAME_TRACKER;
+	if ((gGT == NULL) || ((gGT->gameMode2 & LEV_SWAP) == 0))
+	{
+		const struct Mempack *pack = &mempack[0];
+		u32 start = (u32)pack->start;
+		if ((start != 0) && (pack->packSize > 0))
+		{
+			s_dlFastPackStart = start;
+			s_dlFastPackEnd = start + (u32)pack->packSize;
+			s_dlFastPackBase = (pack->endOfMemory != NULL && (u32)pack->endOfMemory >= 0x200000u)
+			                       ? ((u32)pack->endOfMemory - 0x200000u)
+			                       : 0u;
+			s_dlFastPackValid = (s_dlFastPackEnd >= start);
+			return;
+		}
+	}
+	s_dlFastPackValid = 0;
+}
+#endif
+
 struct DrawLevelOvr1PFullDynamicRecursiveGate
 {
 	u32 directMask;
@@ -276,12 +336,22 @@ static u32 DrawLevelOvr1P_Select4x1ProjectedTableWord(const struct QuadBlock *bl
 	return *CTR_SCRATCHPAD_PTR(u32, DRAW_LEVEL_OVR1P_SCRATCH_INIT_TABLE_OFFSET + (int)(tableIndex * sizeof(u32)));
 }
 
-static u32 DrawLevelOvr1P_Select4x1ProjectedIndices(const struct QuadBlock *block, const struct DrawLevelOvr1PFaceSelector *selector, int *indices)
+static inline u32 DrawLevelOvr1P_Select4x1ProjectedIndices(const struct QuadBlock *block, const struct DrawLevelOvr1PFaceSelector *selector, int *indices)
 {
 	u32 tableWord = DrawLevelOvr1P_Select4x1ProjectedTableWord(block, selector);
 
 	DrawLevelOvr1P_Scratch()->selected4x1TableWord = tableWord;
 
+#if defined(CTR_PS2)
+	/* sizeof(struct DrawLevelOvr1PScratchVertex) == 20; exact 1-cycle multiply-shift avoids 37-cycle MIPS div */
+	{
+		const u32 sel = selector->selector;
+		indices[0] = (int)((((sel >> ((tableWord >> 24) & 0x1fu)) & 0xffu) * 0xCCCDu) >> 19);
+		indices[1] = (int)((((sel >> ((tableWord >> 16) & 0x1fu)) & 0xffu) * 0xCCCDu) >> 19);
+		indices[2] = (int)((((sel >> ((tableWord >> 8) & 0x1fu)) & 0xffu) * 0xCCCDu) >> 19);
+		indices[3] = (int)((((sel >> (tableWord & 0x1fu)) & 0xffu) * 0xCCCDu) >> 19);
+	}
+#else
 	for (s32 vertexIndex = 0; vertexIndex < 4; vertexIndex++)
 	{
 		u32 tableShift = (tableWord >> ((3 - vertexIndex) * 8)) & 0x1f;
@@ -289,6 +359,7 @@ static u32 DrawLevelOvr1P_Select4x1ProjectedIndices(const struct QuadBlock *bloc
 
 		indices[vertexIndex] = recordOffset / (int)sizeof(struct DrawLevelOvr1PScratchVertex);
 	}
+#endif
 
 	return tableWord;
 }
@@ -394,8 +465,15 @@ static const struct Mempack *DrawLevelOvr1P_FindMempackContaining(u32 ptr)
 	return bestPack;
 }
 
-static int DrawLevelOvr1P_IsNativeLevelSpan(u32 ptr, u32 size)
+static inline int DrawLevelOvr1P_IsNativeLevelSpan(u32 ptr, u32 size)
 {
+#if defined(CTR_PS2)
+	if (s_dlFastPackValid)
+	{
+		u32 end = ptr + size;
+		return (size != 0) && (end >= ptr) && (ptr >= s_dlFastPackStart) && (end <= s_dlFastPackEnd);
+	}
+#endif
 	if (size == 0)
 	{
 		return 0;
@@ -915,7 +993,7 @@ static void DrawLevelOvr1P_CopySourceVertex(struct DrawLevelOvr1PScratchVertex *
 	DrawLevelOvr1P_CopyColorWord(projected->color_hi, vertex->color_hi);
 }
 
-static void DrawLevelOvr1P_CopyProjectedScreenDepth(struct DrawLevelOvr1PScratchVertex *dst, const struct DrawLevelOvr1PScratchVertex *src)
+static inline void DrawLevelOvr1P_CopyProjectedScreenDepth(struct DrawLevelOvr1PScratchVertex *dst, const struct DrawLevelOvr1PScratchVertex *src)
 {
 	dst->posScreen[0] = src->posScreen[0];
 	dst->posScreen[1] = src->posScreen[1];
@@ -923,7 +1001,7 @@ static void DrawLevelOvr1P_CopyProjectedScreenDepth(struct DrawLevelOvr1PScratch
 	dst->clipNear = src->clipNear;
 	dst->clipHalfNear = src->clipHalfNear;
 #if defined(CTR_PS2)
-	PS2Subpix_Store(&dst->posScreen[0], PS2Subpix_Load(&src->posScreen[0]));
+	DLSubpix_Copy(&dst->posScreen[0], &src->posScreen[0]);
 #endif
 }
 
@@ -964,7 +1042,16 @@ static void DrawLevelOvr1P_ProjectVertexTripleFullDepth(struct LevVertex *vertic
 
 	CTR_GteLoadSVec3V3(&vertex0->pos, &vertex1->pos, &vertex2->pos);
 	gte_rtpt();
+#if defined(CTR_PS2)
+	CTR_GteStoreU32(&projected[index0].posScreen[0], MFC2(12));
+	CTR_GteStoreU32(&projected[index1].posScreen[0], MFC2(13));
+	CTR_GteStoreU32(&projected[index2].posScreen[0], MFC2(14));
+	DLSubpix_StoreSlot(&projected[index0].posScreen[0], 0);
+	DLSubpix_StoreSlot(&projected[index1].posScreen[0], 1);
+	DLSubpix_StoreSlot(&projected[index2].posScreen[0], 2);
+#else
 	CTR_GteStoreSXY3(&projected[index0].posScreen[0], &projected[index1].posScreen[0], &projected[index2].posScreen[0]);
+#endif
 	gte_stsz3(&depth0, &depth1, &depth2);
 
 	DrawLevelOvr1P_StoreProjectedDepthWord(&projected[index0], depth0);

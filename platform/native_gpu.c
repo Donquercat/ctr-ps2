@@ -326,6 +326,21 @@ internal inline void DrawEnvOffsetInt(s16 *ofsX, s16 *ofsY)
 #endif
 
 #if defined(CTR_PS2)
+internal inline void PS2Gpu_SetVertexXY(GrVertex *dst, const VERTTYPE *p, s32 ofsX16, s32 ofsY16)
+{
+	u32 xy16;
+	if (PS2Subpix_LoadXY(p, &xy16))
+	{
+		dst->x = (s16)((s32)(s16)xy16 + ofsX16);
+		dst->y = (s16)((s32)(s16)(xy16 >> 16) + ofsY16);
+	}
+	else
+	{
+		dst->x = (s16)(((s32)p[0] << 4) + ofsX16);
+		dst->y = (s16)(((s32)p[1] << 4) + ofsY16);
+	}
+}
+
 internal inline void MakeVertexTriangle(GrVertex *vertex, VERTTYPE *p0, VERTTYPE *p1, VERTTYPE *p2)
 #else
 void MakeVertexTriangle(GrVertex *vertex, VERTTYPE *p0, VERTTYPE *p1, VERTTYPE *p2)
@@ -338,25 +353,12 @@ void MakeVertexTriangle(GrVertex *vertex, VERTTYPE *p0, VERTTYPE *p1, VERTTYPE *
 #if defined(CTR_PS2)
 	s16 ofsX, ofsY;
 	DrawEnvOffsetInt(&ofsX, &ofsY);
+	const s32 ofsX16 = (s32)ofsX << 4;
+	const s32 ofsY16 = (s32)ofsY << 4;
 
-	const u8 sp0 = PS2Subpix_Load(p0);
-	const u8 sp1 = PS2Subpix_Load(p1);
-	const u8 sp2 = PS2Subpix_Load(p2);
-
-	vertex[0].x = (s16)(((s32)(p0[0] + ofsX) << 4) + (s32)(sp0 & 0xFu));
-	vertex[0].y = (s16)(((s32)(p0[1] + ofsY) << 4) + (s32)(sp0 >> 4));
-	vertex[0].tcx = 0;
-	vertex[0].tcy = 0;
-
-	vertex[1].x = (s16)(((s32)(p1[0] + ofsX) << 4) + (s32)(sp1 & 0xFu));
-	vertex[1].y = (s16)(((s32)(p1[1] + ofsY) << 4) + (s32)(sp1 >> 4));
-	vertex[1].tcx = 0;
-	vertex[1].tcy = 0;
-
-	vertex[2].x = (s16)(((s32)(p2[0] + ofsX) << 4) + (s32)(sp2 & 0xFu));
-	vertex[2].y = (s16)(((s32)(p2[1] + ofsY) << 4) + (s32)(sp2 >> 4));
-	vertex[2].tcx = 0;
-	vertex[2].tcy = 0;
+	PS2Gpu_SetVertexXY(&vertex[0], p0, ofsX16, ofsY16);
+	PS2Gpu_SetVertexXY(&vertex[1], p1, ofsX16, ofsY16);
+	PS2Gpu_SetVertexXY(&vertex[2], p2, ofsX16, ofsY16);
 #else
 	float ofsX, ofsY;
 	DrawEnvOffset(&ofsX, &ofsY);
@@ -388,31 +390,13 @@ void MakeVertexQuad(GrVertex *vertex, VERTTYPE *p0, VERTTYPE *p1, VERTTYPE *p2, 
 #if defined(CTR_PS2)
 	s16 ofsX, ofsY;
 	DrawEnvOffsetInt(&ofsX, &ofsY);
+	const s32 ofsX16 = (s32)ofsX << 4;
+	const s32 ofsY16 = (s32)ofsY << 4;
 
-	const u8 sp0 = PS2Subpix_Load(p0);
-	const u8 sp1 = PS2Subpix_Load(p1);
-	const u8 sp2 = PS2Subpix_Load(p2);
-	const u8 sp3 = PS2Subpix_Load(p3);
-
-	vertex[0].x = (s16)(((s32)(p0[0] + ofsX) << 4) + (s32)(sp0 & 0xFu));
-	vertex[0].y = (s16)(((s32)(p0[1] + ofsY) << 4) + (s32)(sp0 >> 4));
-	vertex[0].tcx = 0;
-	vertex[0].tcy = 0;
-
-	vertex[1].x = (s16)(((s32)(p1[0] + ofsX) << 4) + (s32)(sp1 & 0xFu));
-	vertex[1].y = (s16)(((s32)(p1[1] + ofsY) << 4) + (s32)(sp1 >> 4));
-	vertex[1].tcx = 0;
-	vertex[1].tcy = 0;
-
-	vertex[2].x = (s16)(((s32)(p2[0] + ofsX) << 4) + (s32)(sp2 & 0xFu));
-	vertex[2].y = (s16)(((s32)(p2[1] + ofsY) << 4) + (s32)(sp2 >> 4));
-	vertex[2].tcx = 0;
-	vertex[2].tcy = 0;
-
-	vertex[3].x = (s16)(((s32)(p3[0] + ofsX) << 4) + (s32)(sp3 & 0xFu));
-	vertex[3].y = (s16)(((s32)(p3[1] + ofsY) << 4) + (s32)(sp3 >> 4));
-	vertex[3].tcx = 0;
-	vertex[3].tcy = 0;
+	PS2Gpu_SetVertexXY(&vertex[0], p0, ofsX16, ofsY16);
+	PS2Gpu_SetVertexXY(&vertex[1], p1, ofsX16, ofsY16);
+	PS2Gpu_SetVertexXY(&vertex[2], p2, ofsX16, ofsY16);
+	PS2Gpu_SetVertexXY(&vertex[3], p3, ofsX16, ofsY16);
 #else
 	float ofsX, ofsY;
 	DrawEnvOffset(&ofsX, &ofsY);
@@ -1715,13 +1699,42 @@ internal int ProcessGouraudPoly(P_TAG *polyTag)
 
 		AddSplit(semiTrans, true, NativeGpu_TPageOverlapsActiveDrawPage(poly->tpage));
 
-		GrVertex *firstVertex = &s_gpu.vertexBuffer[s_gpu.vertexIndex];
-		MakeVertexQuad(firstVertex, &poly->x0, &poly->x1, &poly->x3, &poly->x2);
-		MakeTexcoordQuad(firstVertex, &poly->u0, &poly->u1, &poly->u3, &poly->u2, poly->tpage, poly->clut,
+		GrVertex *v = &s_gpu.vertexBuffer[s_gpu.vertexIndex];
+#if defined(CTR_PS2)
+		/* Emit triangulated GT4 directly (v0,v1,v2 + v1,v2,v3) with only 2 vertex copies instead of 4 */
+		s16 ofsX, ofsY;
+		DrawEnvOffsetInt(&ofsX, &ofsY);
+		const s32 ofsX16 = (s32)ofsX << 4;
+		const s32 ofsY16 = (s32)ofsY << 4;
+		const short texPage = GetTPageBase(poly->tpage);
+		const s16 clut = poly->clut;
+
+		PS2Gpu_SetVertexXY(&v[0], &poly->x0, ofsX16, ofsY16);
+		v[0].u = poly->u0; v[0].v = poly->v0; v[0].page = texPage; v[0].clut = clut;
+		v[0].r = poly->r0; v[0].g = poly->g0; v[0].b = poly->b0;
+
+		PS2Gpu_SetVertexXY(&v[1], &poly->x1, ofsX16, ofsY16);
+		v[1].u = poly->u1; v[1].v = poly->v1; v[1].page = texPage; v[1].clut = clut;
+		v[1].r = poly->r1; v[1].g = poly->g1; v[1].b = poly->b1;
+
+		PS2Gpu_SetVertexXY(&v[2], &poly->x2, ofsX16, ofsY16);
+		v[2].u = poly->u2; v[2].v = poly->v2; v[2].page = texPage; v[2].clut = clut;
+		v[2].r = poly->r2; v[2].g = poly->g2; v[2].b = poly->b2;
+
+		v[3] = v[1];
+		v[4] = v[2];
+
+		PS2Gpu_SetVertexXY(&v[5], &poly->x3, ofsX16, ofsY16);
+		v[5].u = poly->u3; v[5].v = poly->v3; v[5].page = texPage; v[5].clut = clut;
+		v[5].r = poly->r3; v[5].g = poly->g3; v[5].b = poly->b3;
+#else
+		MakeVertexQuad(v, &poly->x0, &poly->x1, &poly->x3, &poly->x2);
+		MakeTexcoordQuad(v, &poly->u0, &poly->u1, &poly->u3, &poly->u2, poly->tpage, poly->clut,
 		                 GET_TPAGE_DITHER(activeDrawEnv.tpage) || activeDrawEnv.dtd);
-		MakeColourQuad(firstVertex, shadeTexOn, &poly->r0, &poly->r1, &poly->r3, &poly->r2);
+		MakeColourQuad(v, shadeTexOn, &poly->r0, &poly->r1, &poly->r3, &poly->r2);
 
 		TriangulateQuad();
+#endif
 
 		s_gpu.vertexIndex += 6;
 

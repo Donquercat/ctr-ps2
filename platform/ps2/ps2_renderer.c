@@ -946,12 +946,12 @@ void NativeRenderer_BeginScene(void)
 
 void NativeRenderer_EndScene(void)
 {
-	/* Advance sub-pixel precision table generation AFTER all DrawOTag/ParsePrimitives for this frame finish */
-	g_ps2SubpixFrameGen++;
-	if (g_ps2SubpixFrameGen == 0)
+	/* Advance collision-free 17-bit sub-pixel tag generation AFTER all DrawOTag/ParsePrimitives finish */
+	g_ps2SubpixFrameGen = (g_ps2SubpixFrameGen + 1u) & 0x1FFFFu;
+	if (g_ps2SubpixFrameGen == 0u)
 	{
-		memset(g_ps2SubpixGen, 0, sizeof(g_ps2SubpixGen));
-		g_ps2SubpixFrameGen = 1;
+		memset(g_ps2SubpixTag, 0, sizeof(g_ps2SubpixTag));
+		g_ps2SubpixFrameGen = 1u;
 	}
 }
 
@@ -1148,13 +1148,17 @@ void NativeRenderer_ClearVRAM(int x, int y, int w, int h, u8 r, u8 g, u8 b)
 		}
 	}
 
-	/* Per-frame sky/background FILL packets only clear the PS1 display buffers
-	 * (x=0..511, y=0..215 or y=296..511) and never touch game textures packed in
-	 * the y=216..295 strip or x=512..1023. Skip marking TPages dirty for those
-	 * screen clears so 2-5 TPages aren't re-DMA'd every frame (even while paused!). */
-	if (!((x == 0) && (w <= 512) && (h <= 216) && ((y == 0) || (y == 0x128))))
+	/* Per-frame sky/horizon/splitscreen FILL packets only clear inside the PS1 display buffers
+	 * (x=0..511, y=0..215 or y=296..511) and NEVER touch textures packed in y=216..295 or x=512..1023.
+	 * Skip marking TPages dirty for ANY sub-rect inside either display buffer so sky/water splits
+	 * never invalidate 5-6 TPages per frame! */
 	{
-		PS2Renderer_MarkVRAMDirty(x, y, w, h);
+		const int inDispBuf0 = (x >= 0) && (x + w <= 512) && (y >= 0) && (y + h <= 216);
+		const int inDispBuf1 = (x >= 0) && (x + w <= 512) && (y >= 0x128) && (y + h <= 0x128 + 216);
+		if (!inDispBuf0 && !inDispBuf1)
+		{
+			PS2Renderer_MarkVRAMDirty(x, y, w, h);
+		}
 	}
 }
 
@@ -1553,18 +1557,46 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 			*p_data++ = ((u64)GS_RGBAQ << 0) | ((u64)GS_UV << 4) | ((u64)GS_XYZ2 << 8);
 
 			const GrVertex *v = &s_vertexPtr[startVertex + t * 3];
-			for (int i = 0; i < numVerts; i++, v++)
+			if (!g_cfg_bilinearFiltering)
 			{
-				int ix = (((s32)v->x * sxFix) >> 14) + offX;
-				int iy = (((s32)v->y * syFix) >> 14) + offY;
-				int iu = ((int)v->u << 4) + ((int)v->tcx << 3);
-				int iv = ((int)v->v << 4) + ((int)v->tcy << 3);
-				if (iu < 0) iu = 0;
-				if (iv < 0) iv = 0;
+				for (int tri = 0; tri < batch; tri++, v += 3)
+				{
+					const int ix0 = (((s32)v[0].x * sxFix) >> 14) + offX;
+					const int iy0 = (((s32)v[0].y * syFix) >> 14) + offY;
+					const int ix1 = (((s32)v[1].x * sxFix) >> 14) + offX;
+					const int iy1 = (((s32)v[1].y * syFix) >> 14) + offY;
+					const int ix2 = (((s32)v[2].x * sxFix) >> 14) + offX;
+					const int iy2 = (((s32)v[2].y * syFix) >> 14) + offY;
 
-				*p_data++ = GS_SETREG_RGBAQ(v->r, v->g, v->b, 0x80, 0x00);
-				*p_data++ = GS_SETREG_UV(iu, iv);
-				*p_data++ = GS_SETREG_XYZ2(ix, iy, 0);
+					p_data[0] = GS_SETREG_RGBAQ(v[0].r, v[0].g, v[0].b, 0x80, 0x00);
+					p_data[1] = GS_SETREG_UV((int)v[0].u << 4, (int)v[0].v << 4);
+					p_data[2] = GS_SETREG_XYZ2(ix0, iy0, 0);
+
+					p_data[3] = GS_SETREG_RGBAQ(v[1].r, v[1].g, v[1].b, 0x80, 0x00);
+					p_data[4] = GS_SETREG_UV((int)v[1].u << 4, (int)v[1].v << 4);
+					p_data[5] = GS_SETREG_XYZ2(ix1, iy1, 0);
+
+					p_data[6] = GS_SETREG_RGBAQ(v[2].r, v[2].g, v[2].b, 0x80, 0x00);
+					p_data[7] = GS_SETREG_UV((int)v[2].u << 4, (int)v[2].v << 4);
+					p_data[8] = GS_SETREG_XYZ2(ix2, iy2, 0);
+					p_data += 9;
+				}
+			}
+			else
+			{
+				for (int i = 0; i < numVerts; i++, v++)
+				{
+					int ix = (((s32)v->x * sxFix) >> 14) + offX;
+					int iy = (((s32)v->y * syFix) >> 14) + offY;
+					int iu = ((int)v->u << 4) + ((int)v->tcx << 3);
+					int iv = ((int)v->v << 4) + ((int)v->tcy << 3);
+					if (iu < 0) iu = 0;
+					if (iv < 0) iv = 0;
+
+					*p_data++ = GS_SETREG_RGBAQ(v->r, v->g, v->b, 0x80, 0x00);
+					*p_data++ = GS_SETREG_UV(iu, iv);
+					*p_data++ = GS_SETREG_XYZ2(ix, iy, 0);
+				}
 			}
 			if (totalU64 & 1)
 			{

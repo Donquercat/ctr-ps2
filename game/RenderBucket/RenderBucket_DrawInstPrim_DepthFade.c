@@ -16,7 +16,18 @@ register const u32 depthColor2 CTR_PSX_REGISTER("$16");
 
 #include "RenderBucket_ExecuteScratch.h"
 
-#ifdef CTR_NATIVE
+#if defined(CTR_PS2)
+#define DEPTH_FADE_STORE_DATA_WORD(base, byteOffset, reg)            \
+	do                                                               \
+	{                                                                \
+		u8 *_dfDst = (u8 *)(base) + (byteOffset);                    \
+		CTR_WriteU32AlignedLE(_dfDst, MFC2(reg));                    \
+		if ((reg) >= 12 && (reg) <= 14)                              \
+		{                                                            \
+			PS2Subpix_StoreSlot(_dfDst, (reg) - 12);                 \
+		}                                                            \
+	} while (0)
+#elif defined(CTR_NATIVE)
 #define DEPTH_FADE_STORE_DATA_WORD(base, byteOffset, reg) CTR_WriteU32AlignedLE((u8 *)(base) + (byteOffset), MFC2(reg))
 #else
 #define DEPTH_FADE_STORE_DATA_WORD(base, byteOffset, reg) __asm__ volatile("swc2 $" CTR_GTE_STRINGIFY(reg) ",%1(%0)" : : "r"(base), "I"(byteOffset) : "memory")

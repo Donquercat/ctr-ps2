@@ -11,6 +11,219 @@
 
 #ifdef CTR_NATIVE
 
+#if defined(CTR_PS2)
+#include <psx/gtereg.h>
+
+extern u32 gte_leadingzerocount(u32 lzcs);
+extern u32 g_ps2GteSubpixXY[3];
+extern u8 g_ps2GteSubpixValid[3];
+extern void GTE_FastRTPT_SF1_LM0(void);
+extern void GTE_FastRTPS_SF1_LM0(void);
+extern void GTE_FastRT_TR_V0(void);
+extern void GTE_FastRTV_NoTR(int v);
+
+static inline unsigned int MFC2(int reg)
+{
+	switch (reg)
+	{
+	case 1:
+	case 3:
+	case 5:
+	case 8:
+	case 9:
+	case 10:
+	case 11:
+		gteRegs.CP2D.p[reg].d = (s32)gteRegs.CP2D.p[reg].sw.l;
+		break;
+
+	case 7:
+	case 16:
+	case 17:
+	case 18:
+	case 19:
+		gteRegs.CP2D.p[reg].d = (u32)gteRegs.CP2D.p[reg].w.l;
+		break;
+
+	case 15:
+		gteRegs.CP2D.p[reg].d = C2_SXY2;
+		break;
+
+	case 28:
+	case 29:
+		gteRegs.CP2D.p[reg].d = LIM(C2_IR1 >> 7, 0x1f, 0, 0) | (LIM(C2_IR2 >> 7, 0x1f, 0, 0) << 5) | (LIM(C2_IR3 >> 7, 0x1f, 0, 0) << 10);
+		break;
+	}
+
+	return gteRegs.CP2D.p[reg].d;
+}
+
+static inline int MFC2_S(int reg)
+{
+	return (int)MFC2(reg);
+}
+
+static inline void MTC2(unsigned int value, int reg)
+{
+	switch (reg)
+	{
+	case 12:
+		g_ps2GteSubpixValid[0] = 0;
+		break;
+	case 13:
+		g_ps2GteSubpixValid[1] = 0;
+		break;
+	case 14:
+		g_ps2GteSubpixValid[2] = 0;
+		break;
+	case 15:
+		C2_SXY0 = C2_SXY1;
+		C2_SXY1 = C2_SXY2;
+		C2_SXY2 = value;
+		g_ps2GteSubpixXY[0] = g_ps2GteSubpixXY[1];
+		g_ps2GteSubpixXY[1] = g_ps2GteSubpixXY[2];
+		g_ps2GteSubpixValid[0] = g_ps2GteSubpixValid[1];
+		g_ps2GteSubpixValid[1] = g_ps2GteSubpixValid[2];
+		g_ps2GteSubpixValid[2] = 0;
+		break;
+	case 28:
+		C2_IR1 = (value & 0x1f) << 7;
+		C2_IR2 = (value & 0x3e0) << 2;
+		C2_IR3 = (value & 0x7c00) >> 3;
+		break;
+	case 30:
+		C2_LZCR = gte_leadingzerocount(value);
+		break;
+	case 31:
+		return;
+	}
+
+	gteRegs.CP2D.p[reg].d = value;
+}
+
+static inline void MTC2_S(int value, int reg)
+{
+	MTC2((unsigned int)value, reg);
+}
+
+static inline void CTC2(unsigned int value, int reg)
+{
+	switch (reg)
+	{
+	case 4:
+	case 12:
+	case 20:
+	case 26:
+	case 27:
+	case 29:
+	case 30:
+		value = (u32)(s32)(s16)value;
+		break;
+	case 31:
+		value = value & 0x7ffff000u;
+		if ((value & 0x7f87e000u) != 0)
+		{
+			value |= 0x80000000u;
+		}
+		break;
+	}
+
+	gteRegs.CP2C.p[reg].d = value;
+}
+
+static inline void CTC2_S(int value, int reg)
+{
+	CTC2((unsigned int)value, reg);
+}
+
+static inline unsigned int CFC2(int reg)
+{
+	return gteRegs.CP2C.p[reg].d;
+}
+
+static inline int CFC2_S(int reg)
+{
+	return gteRegs.CP2C.p[reg].sd;
+}
+
+static inline int doCOP2(int op)
+{
+	if (op == 0x01400006) /* NCLIP */
+	{
+		const s32 sx0 = C2_SX0, sy0 = C2_SY0;
+		const s32 sx1 = C2_SX1, sy1 = C2_SY1;
+		const s32 sx2 = C2_SX2, sy2 = C2_SY2;
+		C2_MAC0 = sx0 * (sy1 - sy2) + sx1 * (sy2 - sy0) + sx2 * (sy0 - sy1);
+		C2_FLAG = 0;
+		return 1;
+	}
+	if (op == 0x0158002D) /* AVSZ3 */
+	{
+		const s64 z = (s64)C2_ZSF3 * ((s32)C2_SZ1 + (s32)C2_SZ2 + (s32)C2_SZ3);
+		u32 flag = 0;
+		if (z > 0x7fffffffLL) flag |= (1u << 31) | (1u << 16);
+		if (z < -0x80000000LL) flag |= (1u << 31) | (1u << 15);
+		C2_MAC0 = (s32)z;
+		s32 otz = (s32)(z >> 12);
+		if (otz > 0xffff) { flag |= (1u << 31) | (1u << 18); otz = 0xffff; }
+		else if (otz < 0) { flag |= (1u << 31) | (1u << 18); otz = 0; }
+		C2_OTZ = (u16)otz;
+		C2_FLAG = flag;
+		return 1;
+	}
+	if (op == 0x0168002E) /* AVSZ4 */
+	{
+		const s64 z = (s64)C2_ZSF4 * ((s32)C2_SZ0 + (s32)C2_SZ1 + (s32)C2_SZ2 + (s32)C2_SZ3);
+		u32 flag = 0;
+		if (z > 0x7fffffffLL) flag |= (1u << 31) | (1u << 16);
+		if (z < -0x80000000LL) flag |= (1u << 31) | (1u << 15);
+		C2_MAC0 = (s32)z;
+		s32 otz = (s32)(z >> 12);
+		if (otz > 0xffff) { flag |= (1u << 31) | (1u << 18); otz = 0xffff; }
+		else if (otz < 0) { flag |= (1u << 31) | (1u << 18); otz = 0; }
+		C2_OTZ = (u16)otz;
+		C2_FLAG = flag;
+		return 1;
+	}
+	if (op == 0x0280030) /* RTPT (sf=1, lm=0) */
+	{
+		GTE_FastRTPT_SF1_LM0();
+		return 1;
+	}
+	if (op == 0x0180001) /* RTPS (sf=1, lm=0) */
+	{
+		GTE_FastRTPS_SF1_LM0();
+		return 1;
+	}
+	if (op == 0x0480012) /* RT / RTV0TR */
+	{
+		GTE_FastRT_TR_V0();
+		return 1;
+	}
+	if (op == 0x0486012) /* RTV0 */
+	{
+		GTE_FastRTV_NoTR(0);
+		return 1;
+	}
+	if (op == 0x048E012) /* RTV1 */
+	{
+		GTE_FastRTV_NoTR(1);
+		return 1;
+	}
+	if (op == 0x0496012) /* RTV2 */
+	{
+		GTE_FastRTV_NoTR(2);
+		return 1;
+	}
+	if (op == 0x049E012) /* RTIR */
+	{
+		GTE_FastRTV_NoTR(3);
+		return 1;
+	}
+	return GTE_operator(op);
+}
+
+#else
+
 /* Psy-X simulates the GTE through host calls. */
 
 /* sets cop2 data register value. LWC2 is the same kind */
@@ -31,6 +244,8 @@ extern int CFC2_S(int reg);
 
 /* performs cop2 opcode */
 extern int doCOP2(int op);
+
+#endif
 
 #else
 

@@ -9,6 +9,7 @@
 #include <psx/inline_c.h>
 #include <psx/libgte.h>
 
+#if !defined(CTR_PS2)
 extern u32 gte_leadingzerocount(u32 lzcs);
 
 u32 MFC2(s32 reg)
@@ -313,3 +314,4 @@ s32 doCOP2(s32 op)
 #endif
 	return GTE_operator(op);
 }
+#endif

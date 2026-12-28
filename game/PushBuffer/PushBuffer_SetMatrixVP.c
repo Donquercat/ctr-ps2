@@ -1,5 +1,17 @@
 #include <common.h>
 
+#ifdef CTR_PS2_INTERP60
+typedef struct
+{
+	int valid;
+	float pos[3];
+	s16 camMat[3][3];
+} PS2InterpCamMid;
+
+extern int g_ps2InterpSubframe;
+extern PS2InterpCamMid g_ps2InterpCamMid[4];
+#endif
+
 #define PB_Divide1536(numerator, reciprocal) CTR_MipsSubLo(CTR_MipsSra(CTR_MipsMulHiS((numerator), (reciprocal)), 8), CTR_MipsSra((numerator), 31))
 
 void PushBuffer_SetMatrixVP(struct PushBuffer *pb)
@@ -26,7 +38,29 @@ void PushBuffer_SetMatrixVP(struct PushBuffer *pb)
 	work->rot.x = pb->rot.x;
 	work->rot.y = pb->rot.y;
 	work->rot.z = pb->rot.z;
+#ifdef CTR_PS2_INTERP60
+	{
+		int usedMid = 0;
+		if (g_ps2InterpSubframe && (GAME_TRACKER != NULL))
+		{
+			for (int p = 0; p < 4; p++)
+			{
+				if ((pb == &GAME_TRACKER->pushBuffer[p]) && g_ps2InterpCamMid[p].valid)
+				{
+					memcpy(&scratch->matrixVP.cameraMatrix.m, g_ps2InterpCamMid[p].camMat, sizeof(g_ps2InterpCamMid[p].camMat));
+					usedMid = 1;
+					break;
+				}
+			}
+		}
+		if (!usedMid)
+		{
+			ConvertRotToMatrix(&scratch->matrixVP.cameraMatrix, &scratch->matrixVP.rot);
+		}
+	}
+#else
 	ConvertRotToMatrix(&scratch->matrixVP.cameraMatrix, &scratch->matrixVP.rot);
+#endif
 
 	// Camera translation used by shadows, particles and audio.
 	negX = pb->pos.x;
@@ -77,6 +111,29 @@ void PushBuffer_SetMatrixVP(struct PushBuffer *pb)
 	CTR_GteReadMAC123(negX, negY, negZ);
 
 	// Scale Y by 864/1536: with the 512x216 viewport this gives 4:3.
+#ifdef CTR_PS2_INTERP60
+	if (g_ps2InterpSubframe && (GAME_TRACKER != NULL))
+	{
+		for (int p = 0; p < 4; p++)
+		{
+			if ((pb == &GAME_TRACKER->pushBuffer[p]) && g_ps2InterpCamMid[p].valid)
+			{
+				const float px = -g_ps2InterpCamMid[p].pos[0];
+				const float py = -g_ps2InterpCamMid[p].pos[1];
+				const float pz = -g_ps2InterpCamMid[p].pos[2];
+				const float inv4096 = 1.0f / 4096.0f;
+				const s16 (*m)[3] = pb->matrix_CameraTranspose.m;
+				float rx = (px * (float)m[0][0] + py * (float)m[0][1] + pz * (float)m[0][2]) * inv4096;
+				float ry = (px * (float)m[1][0] + py * (float)m[1][1] + pz * (float)m[1][2]) * inv4096;
+				float rz = (px * (float)m[2][0] + py * (float)m[2][1] + pz * (float)m[2][2]) * inv4096;
+				negX = (s32)(rx + (rx >= 0.0f ? 0.5f : -0.5f));
+				negY = (s32)(ry + (ry >= 0.0f ? 0.5f : -0.5f));
+				negZ = (s32)(rz + (rz >= 0.0f ? 0.5f : -0.5f));
+				break;
+			}
+		}
+	}
+#endif
 	pb->matrix_CameraTranspose.t[1] = negY;
 	aspectReciprocal = 0x2aaaaaab;
 	row3input = (s32)(((u32)negY) * 864U);
