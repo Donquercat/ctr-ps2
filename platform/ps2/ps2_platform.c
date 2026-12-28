@@ -14,6 +14,7 @@
 #include "platform/native_renderer.h"
 
 #include <kernel.h>
+#include <timer.h>
 #include <sys/stat.h>
 #include <errno.h>
 #include <stdio.h>
@@ -42,6 +43,21 @@ global_variable int s_pinnedVramDisplayW = 0;
 global_variable int s_pinnedVramDisplayH = 0;
 global_variable int s_nativeVBlankCount = 0;
 global_variable int s_swapConsumedVSync = 0;
+
+/* EE hardware cycle profiler (294.912 MHz CP0 Count) */
+extern u32 g_ps2StatTris;
+extern u32 g_ps2StatTPageUploads;
+extern u32 g_ps2StatClutUploads;
+global_variable u32 s_profLastFrameTick = 0;
+global_variable u32 s_profSceneStartTick = 0;
+global_variable u32 s_profFrameCount = 0;
+global_variable u64 s_profAccumFrameTicks = 0;
+global_variable u64 s_profAccumSceneTicks = 0;
+global_variable u64 s_profAccumAudioTicks = 0;
+global_variable u64 s_profAccumSwapTicks = 0;
+global_variable u32 s_profAccumTris = 0;
+global_variable u32 s_profAccumTpUp = 0;
+global_variable u32 s_profAccumClutUp = 0;
 
 int Platform_Init(const char *title, int width, int height)
 {
@@ -92,6 +108,7 @@ int Platform_BeginScene(void)
 		return 0;
 	}
 
+	s_profSceneStartTick = cpu_ticks();
 	NativeRenderer_BeginScene();
 
 	if (activeDrawEnv.isbg)
@@ -139,9 +156,52 @@ void Platform_EndScene(void)
 		return;
 	}
 
-	NativeRenderer_EndGpuFrame();
-	NativeRenderer_SwapWindow();
-	s_swapConsumedVSync = 1;
+	{
+		u32 tBeforeSwap = cpu_ticks();
+		s_profAccumSceneTicks += (u32)(tBeforeSwap - s_profSceneStartTick);
+		NativeRenderer_EndGpuFrame();
+		NativeRenderer_SwapWindow();
+		u32 tAfterSwap = cpu_ticks();
+		s_profAccumSwapTicks += (u32)(tAfterSwap - tBeforeSwap);
+		s_swapConsumedVSync = 1;
+
+		if (s_profLastFrameTick != 0)
+		{
+			s_profAccumFrameTicks += (u32)(tAfterSwap - s_profLastFrameTick);
+			s_profAccumTris += g_ps2StatTris;
+			s_profAccumTpUp += g_ps2StatTPageUploads;
+			s_profAccumClutUp += g_ps2StatClutUploads;
+			s_profFrameCount++;
+
+			if (s_profFrameCount >= 30)
+			{
+				const float ticksPerMs = 294912.0f;
+				float avgFrameMs = (float)s_profAccumFrameTicks / (ticksPerMs * (float)s_profFrameCount);
+				float avgSceneMs = (float)s_profAccumSceneTicks / (ticksPerMs * (float)s_profFrameCount);
+				float avgAudioMs = (float)s_profAccumAudioTicks / (ticksPerMs * (float)s_profFrameCount);
+				float avgSwapMs = (float)s_profAccumSwapTicks / (ticksPerMs * (float)s_profFrameCount);
+				float fps = (avgFrameMs > 0.01f) ? (1000.0f / avgFrameMs) : 0.0f;
+				printf("[CTR PS2 PERF] fps=%.1f | frame=%.1fms (draw=%.1fms audio=%.1fms swap=%.1fms) | tris=%u tpUp=%u clutUp=%u\n",
+				       fps, avgFrameMs, avgSceneMs, avgAudioMs, avgSwapMs,
+				       (unsigned)(s_profAccumTris / s_profFrameCount),
+				       (unsigned)(s_profAccumTpUp / s_profFrameCount),
+				       (unsigned)(s_profAccumClutUp / s_profFrameCount));
+				fflush(stdout);
+				s_profFrameCount = 0;
+				s_profAccumFrameTicks = 0;
+				s_profAccumSceneTicks = 0;
+				s_profAccumAudioTicks = 0;
+				s_profAccumSwapTicks = 0;
+				s_profAccumTris = 0;
+				s_profAccumTpUp = 0;
+				s_profAccumClutUp = 0;
+			}
+		}
+		s_profLastFrameTick = tAfterSwap;
+		g_ps2StatTris = 0;
+		g_ps2StatTPageUploads = 0;
+		g_ps2StatClutUploads = 0;
+	}
 }
 
 void Platform_EndFrame(void)
@@ -209,7 +269,11 @@ internal void PS2_EmitVBlank(void)
 		vsync_callback();
 	}
 
-	NativeAudio_StepVBlank();
+	{
+		u32 tAudio0 = cpu_ticks();
+		NativeAudio_StepVBlank();
+		s_profAccumAudioTicks += (u32)(cpu_ticks() - tAudio0);
+	}
 	s_nativeVBlankCount++;
 }
 

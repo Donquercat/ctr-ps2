@@ -14,7 +14,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(CTR_PS2)
+/* Half-rate 22050 Hz software mixer on PS2 EE (~2x faster; audsrv supports 22050 Hz natively) */
+#define NATIVE_AUDIO_SAMPLE_RATE             22050
+#define NATIVE_AUDIO_PITCH_SCALE_SHIFT       1
+#else
 #define NATIVE_AUDIO_SAMPLE_RATE             44100
+#define NATIVE_AUDIO_PITCH_SCALE_SHIFT       0
+#endif
 #define NATIVE_AUDIO_CHANNELS                2
 #define NATIVE_AUDIO_SPU_VOICE_COUNT         24
 #define NATIVE_AUDIO_SPU_MEMSIZE             (512 * 1024)
@@ -2700,7 +2707,7 @@ internal void NativeAudio_MixFrame(s16 *outLeft, s16 *outRight)
 			{
 				step = NATIVE_AUDIO_PITCH_STEP_MAX;
 			}
-			voice->stream.pitchCounter += step;
+			voice->stream.pitchCounter += (step << NATIVE_AUDIO_PITCH_SCALE_SHIFT);
 
 			while (voice->stream.pitchCounter >= NATIVE_AUDIO_PITCH_BLOCK_SPAN)
 			{
@@ -2714,9 +2721,16 @@ internal void NativeAudio_MixFrame(s16 *outLeft, s16 *outRight)
 		}
 	}
 
+#if !defined(CTR_PS2)
 	NativeAudio_ReverbProcessNoLock(reverbSendLeft, reverbSendRight, &reverbWetLeft, &reverbWetRight);
 	NativeAudio_MixSample(&mixLeft, &mixRight, NativeAudio_ApplyMasterVolume(reverbWetLeft, s_audio.masterVolumeLeft),
 	                      NativeAudio_ApplyMasterVolume(reverbWetRight, s_audio.masterVolumeRight));
+#else
+	(void)reverbSendLeft;
+	(void)reverbSendRight;
+	(void)reverbWetLeft;
+	(void)reverbWetRight;
+#endif
 
 	*outLeft = (s16)NativeAudio_Clamp16(mixLeft);
 	*outRight = (s16)NativeAudio_Clamp16(mixRight);

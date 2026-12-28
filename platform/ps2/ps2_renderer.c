@@ -107,8 +107,15 @@ static int s_offscreen = 0;
 
 static float s_scaleX = (float)PS2_SCREEN_WIDTH / 512.0f;
 static float s_scaleY = (float)PS2_SCREEN_HEIGHT / 216.0f;
+static float s_scaleX16 = ((float)PS2_SCREEN_WIDTH / 512.0f) * 16.0f;
+static float s_scaleY16 = ((float)PS2_SCREEN_HEIGHT / 216.0f) * 16.0f;
 static int s_projW = 512;
 static int s_projH = 216;
+
+/* Per-frame stats for EE profiler */
+u32 g_ps2StatTris = 0;
+u32 g_ps2StatTPageUploads = 0;
+u32 g_ps2StatClutUploads = 0;
 
 static int s_rendererInit = 0;
 
@@ -442,6 +449,7 @@ internal PS2TPageSlot *PS2Renderer_GetOrUploadTPage(s16 page, TexFormat fmt)
 
 		gsKit_texture_send((u32 *)s_tpageStaging, texW, texH, slot->vramAddr, psm, tbw, clutMode);
 		PS2Renderer_TexFlush();
+		g_ps2StatTPageUploads++;
 
 		slot->page = (s16)p;
 		slot->texFormat = (u8)fmt;
@@ -530,6 +538,7 @@ upload:
 		}
 
 		PS2Renderer_TexFlush();
+		g_ps2StatClutUploads++;
 		slot->clut = clut;
 		slot->texFormat = (u8)fmt;
 		slot->semiPass = (u8)semiPass;
@@ -1013,6 +1022,8 @@ void NativeRenderer_SetProjection(const RECT16 *drawRect, const DISPENV *display
 
 	s_scaleX = (float)PS2_SCREEN_WIDTH / (float)s_projW;
 	s_scaleY = (float)PS2_SCREEN_HEIGHT / (float)s_projH;
+	s_scaleX16 = s_scaleX * 16.0f;
+	s_scaleY16 = s_scaleY * 16.0f;
 }
 
 void NativeRenderer_SetupClipMode(const RECT16 *clipRect, const DISPENV *displayEnv, int enable)
@@ -1098,36 +1109,55 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 		return;
 	}
 
+	g_ps2StatTris += (u32)triangles;
+
 	const int textured = (s_boundTexture == PS2_VRAM_TEXTURE_ID);
 	const int enableBlend = (s_blendMode != BM_NONE);
+	const int offX = s_gs->OffsetX;
+	const int offY = s_gs->OffsetY;
+	const float sx16 = s_scaleX16;
+	const float sy16 = s_scaleY16;
 
 	PS2Renderer_ApplyAlphaAndTest(enableBlend, textured);
 
 	if (!textured)
 	{
-		for (int t = 0; t < triangles; t++)
+		PS2Renderer_SetPrimReg(0, enableBlend);
+
+		/* Emit untextured Gouraud triangles in fast GIF_FLG_REGLIST batches (RGBAQ + XYZ2 = 16 B/vert = 48 B/tri) */
+		const int maxBatchTris = 128;
+		int t = 0;
+		while (t < triangles)
 		{
-			const GrVertex *v0 = &s_vertexPtr[startVertex + t * 3 + 0];
-			const GrVertex *v1 = &s_vertexPtr[startVertex + t * 3 + 1];
-			const GrVertex *v2 = &s_vertexPtr[startVertex + t * 3 + 2];
+			int batch = triangles - t;
+			if (batch > maxBatchTris)
+			{
+				batch = maxBatchTris;
+			}
+			int numVerts = batch * 3;
+			int dataQwords = numVerts; /* 2 u64 per vert = 1 qword per vert */
+			u64 *p_data = (u64 *)gsKit_heap_alloc(s_gs, dataQwords, dataQwords * 16, GIF_AD);
+			if (p_data == NULL)
+			{
+				break;
+			}
+			*p_data++ = GIF_TAG((u64)numVerts, 1, 0, 0, GSKIT_GIF_FLG_REGLIST, 2);
+			*p_data++ = ((u64)GS_RGBAQ << 0) | ((u64)GS_XYZ2 << 4);
 
-			float x0 = (float)v0->x * s_scaleX;
-			float y0 = (float)v0->y * s_scaleY;
-			float x1 = (float)v1->x * s_scaleX;
-			float y1 = (float)v1->y * s_scaleY;
-			float x2 = (float)v2->x * s_scaleX;
-			float y2 = (float)v2->y * s_scaleY;
-
-			u64 c0 = GS_SETREG_RGBAQ(v0->r, v0->g, v0->b, 0x80, 0x00);
-			u64 c1 = GS_SETREG_RGBAQ(v1->r, v1->g, v1->b, 0x80, 0x00);
-			u64 c2 = GS_SETREG_RGBAQ(v2->r, v2->g, v2->b, 0x80, 0x00);
-
-			gsKit_prim_triangle_gouraud(s_gs, x0, y0, x1, y1, x2, y2, 0, c0, c1, c2);
+			const GrVertex *v = &s_vertexPtr[startVertex + t * 3];
+			for (int i = 0; i < numVerts; i++, v++)
+			{
+				int ix = (int)((float)v->x * sx16) + offX;
+				int iy = (int)((float)v->y * sy16) + offY;
+				*p_data++ = GS_SETREG_RGBAQ(v->r, v->g, v->b, 0x80, 0x00);
+				*p_data++ = GS_SETREG_XYZ2(ix, iy, 0);
+			}
+			t += batch;
 		}
 		return;
 	}
 
-	/* Textured triangles: bind TEX0_1 (TCC=1 RGBA!) once per (page, clut) and emit fast GIF_AD triangles */
+	/* Textured triangles: bind TEX0_1 (TCC=1 RGBA!) once per (page, clut) and emit fast REGLIST batches (72 B/tri!) */
 	GSTEXTURE tex;
 	memset(&tex, 0, sizeof(tex));
 	tex.Filter = g_cfg_bilinearFiltering ? GS_FILTER_LINEAR : GS_FILTER_NEAREST;
@@ -1136,25 +1166,24 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 
 	s16 lastPage = -1;
 	s16 lastClut = -1;
-	int offX = s_gs->OffsetX;
-	int offY = s_gs->OffsetY;
+	int t = 0;
 
-	for (int t = 0; t < triangles; t++)
+	while (t < triangles)
 	{
-		const GrVertex *v0 = &s_vertexPtr[startVertex + t * 3 + 0];
-		const GrVertex *v1 = &s_vertexPtr[startVertex + t * 3 + 1];
-		const GrVertex *v2 = &s_vertexPtr[startVertex + t * 3 + 2];
+		const GrVertex *vHead = &s_vertexPtr[startVertex + t * 3];
+		s16 page = vHead->page;
+		s16 clut = vHead->clut;
 
-		if ((v0->page != lastPage) || ((s_boundTexFormat != TF_16_BIT) && (v0->clut != lastClut)))
+		if ((page != lastPage) || ((s_boundTexFormat != TF_16_BIT) && (clut != lastClut)))
 		{
-			PS2TPageSlot *tpSlot = PS2Renderer_GetOrUploadTPage(v0->page, s_boundTexFormat);
+			PS2TPageSlot *tpSlot = PS2Renderer_GetOrUploadTPage(page, s_boundTexFormat);
 			int tw = 8;
 			int th = 8;
 			tex.Vram = tpSlot->vramAddr;
 
 			if (s_boundTexFormat == TF_4_BIT)
 			{
-				PS2ClutSlot *clSlot = PS2Renderer_GetOrUploadClut(v0->clut, TF_4_BIT, s_semiTransPass);
+				PS2ClutSlot *clSlot = PS2Renderer_GetOrUploadClut(clut, TF_4_BIT, s_semiTransPass);
 				tex.Width = 256;
 				tex.Height = 256;
 				tex.PSM = GS_PSM_T4;
@@ -1165,7 +1194,7 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 			}
 			else if (s_boundTexFormat == TF_8_BIT)
 			{
-				PS2ClutSlot *clSlot = PS2Renderer_GetOrUploadClut(v0->clut, TF_8_BIT, s_semiTransPass);
+				PS2ClutSlot *clSlot = PS2Renderer_GetOrUploadClut(clut, TF_8_BIT, s_semiTransPass);
 				tex.Width = 128;
 				tex.Height = 256;
 				tex.PSM = GS_PSM_T8;
@@ -1185,59 +1214,52 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 			}
 
 			PS2Renderer_BindPS1Texture(&tex, tw, th);
-			lastPage = v0->page;
-			lastClut = v0->clut;
+			lastPage = page;
+			lastClut = clut;
 		}
 
-		int ix0 = (int)((float)v0->x * s_scaleX * 16.0f) + offX;
-		int iy0 = (int)((float)v0->y * s_scaleY * 16.0f) + offY;
-		int ix1 = (int)((float)v1->x * s_scaleX * 16.0f) + offX;
-		int iy1 = (int)((float)v1->y * s_scaleY * 16.0f) + offY;
-		int ix2 = (int)((float)v2->x * s_scaleX * 16.0f) + offX;
-		int iy2 = (int)((float)v2->y * s_scaleY * 16.0f) + offY;
+		/* Group consecutive triangles sharing this exact (page, clut) into one REGLIST packet (up to 64 tris) */
+		int batch = 1;
+		while ((t + batch < triangles) && (batch < 64))
+		{
+			const GrVertex *vn = &s_vertexPtr[startVertex + (t + batch) * 3];
+			if ((vn->page != page) || ((s_boundTexFormat != TF_16_BIT) && (vn->clut != clut)))
+			{
+				break;
+			}
+			batch++;
+		}
 
-		int iu0 = ((int)v0->u << 4) + ((int)v0->tcx << 3);
-		int iv0 = ((int)v0->v << 4) + ((int)v0->tcy << 3);
-		int iu1 = ((int)v1->u << 4) + ((int)v1->tcx << 3);
-		int iv1 = ((int)v1->v << 4) + ((int)v1->tcy << 3);
-		int iu2 = ((int)v2->u << 4) + ((int)v2->tcx << 3);
-		int iv2 = ((int)v2->v << 4) + ((int)v2->tcy << 3);
-		if (iu0 < 0) iu0 = 0;
-		if (iv0 < 0) iv0 = 0;
-		if (iu1 < 0) iu1 = 0;
-		if (iv1 < 0) iv1 = 0;
-		if (iu2 < 0) iu2 = 0;
-		if (iv2 < 0) iv2 = 0;
-
-		/* GS TFX_MODULATE natively treats 0x80 as 1.0x and 0xFF as ~2.0x, matching PS1! */
-		u64 c0 = GS_SETREG_RGBAQ(v0->r, v0->g, v0->b, 0x80, 0x00);
-		u64 c1 = GS_SETREG_RGBAQ(v1->r, v1->g, v1->b, 0x80, 0x00);
-		u64 c2 = GS_SETREG_RGBAQ(v2->r, v2->g, v2->b, 0x80, 0x00);
-
-		u64 *p_data = (u64 *)gsKit_heap_alloc(s_gs, 9, 9 * 16, GIF_AD);
+		int numVerts = batch * 3;
+		int totalU64 = numVerts * 3;
+		int dataQwords = (totalU64 + 1) >> 1;
+		u64 *p_data = (u64 *)gsKit_heap_alloc(s_gs, dataQwords, dataQwords * 16, GIF_AD);
 		if (p_data != NULL)
 		{
-			*p_data++ = GIF_TAG_AD(9);
-			*p_data++ = GIF_AD;
-			*p_data++ = c0;
-			*p_data++ = GS_RGBAQ;
-			*p_data++ = GS_SETREG_UV(iu0, iv0);
-			*p_data++ = GS_UV;
-			*p_data++ = GS_SETREG_XYZ2(ix0, iy0, 0);
-			*p_data++ = GS_XYZ2;
-			*p_data++ = c1;
-			*p_data++ = GS_RGBAQ;
-			*p_data++ = GS_SETREG_UV(iu1, iv1);
-			*p_data++ = GS_UV;
-			*p_data++ = GS_SETREG_XYZ2(ix1, iy1, 0);
-			*p_data++ = GS_XYZ2;
-			*p_data++ = c2;
-			*p_data++ = GS_RGBAQ;
-			*p_data++ = GS_SETREG_UV(iu2, iv2);
-			*p_data++ = GS_UV;
-			*p_data++ = GS_SETREG_XYZ2(ix2, iy2, 0);
-			*p_data++ = GS_XYZ2;
+			*p_data++ = GIF_TAG((u64)numVerts, 1, 0, 0, GSKIT_GIF_FLG_REGLIST, 3);
+			*p_data++ = ((u64)GS_RGBAQ << 0) | ((u64)GS_UV << 4) | ((u64)GS_XYZ2 << 8);
+
+			const GrVertex *v = &s_vertexPtr[startVertex + t * 3];
+			for (int i = 0; i < numVerts; i++, v++)
+			{
+				int ix = (int)((float)v->x * sx16) + offX;
+				int iy = (int)((float)v->y * sy16) + offY;
+				int iu = ((int)v->u << 4) + ((int)v->tcx << 3);
+				int iv = ((int)v->v << 4) + ((int)v->tcy << 3);
+				if (iu < 0) iu = 0;
+				if (iv < 0) iv = 0;
+
+				*p_data++ = GS_SETREG_RGBAQ(v->r, v->g, v->b, 0x80, 0x00);
+				*p_data++ = GS_SETREG_UV(iu, iv);
+				*p_data++ = GS_SETREG_XYZ2(ix, iy, 0);
+			}
+			if (totalU64 & 1)
+			{
+				*p_data++ = 0;
+			}
 		}
+
+		t += batch;
 	}
 }
 
