@@ -68,15 +68,15 @@ void SetColorMatrix(MATRIX *m)
 }
 
 #define MAX_NUM_MATRICES 20
-s32 matrixLevel = 0;
-MATRIX stack[MAX_NUM_MATRICES];    // unk_410
-MATRIX *currentMatrix = &stack[0]; // unk_40C
+global_variable s32 matrixLevel = 0;
+global_variable MATRIX s_gteMatrixStack[MAX_NUM_MATRICES];    // unk_410
+global_variable MATRIX *currentMatrix = &s_gteMatrixStack[0]; // unk_40C
 
 void PushMatrix(void)
 {
 	if (matrixLevel < 20)
 	{
-		MATRIX *m = &stack[matrixLevel]; //$t7
+		MATRIX *m = &s_gteMatrixStack[matrixLevel]; //$t7
 
 		gte_ReadRotMatrix(m);
 		gte_sttr(m->t);
@@ -96,7 +96,7 @@ void PopMatrix(void)
 	{
 		currentMatrix--;
 		matrixLevel--;
-		MATRIX *m = &stack[matrixLevel]; //$t7
+		MATRIX *m = &s_gteMatrixStack[matrixLevel]; //$t7
 
 		gte_SetRotMatrix(m);
 		gte_SetTransMatrix(m);
