@@ -447,7 +447,7 @@ static void DrawLevelOvr1P_InterpolateClipRecordVertex(struct DrawLevelOvr1PScra
 	u8 *dstUv = (u8 *)&dst->flags;
 	s32 threshold = DrawLevelOvr1P_GetDepthClipThreshold();
 	s32 denom = (s16)outside->depth - (s16)inside->depth;
-	s32 factor = CTR_MipsSll(threshold - (s32)(s16)inside->depth, 16) / denom;
+	s32 factor = (denom != 0) ? (CTR_MipsSll(threshold - (s32)(s16)inside->depth, 16) / denom) : 0;
 
 	// NOTE(aalhendi): Retail 0x800aab00..0x800aac00 writes only offsets
 	// 0x00, 0x02, and bytes 0x06..0x0a. Offset 0x04 and source delta 0x12

@@ -346,7 +346,7 @@ static inline void RenderBucket_SplitInterpolateVertex(struct RenderBucketSplitV
                                                        const struct RenderBucketSplitVertex *to, int hasTexture)
 {
 	int denom = (int)to->z - (int)from->z;
-	int factor = CTR_MipsSll(from->splitDist, 16) / denom;
+	int factor = (denom != 0) ? (CTR_MipsSll(from->splitDist, 16) / denom) : 0;
 
 	// NOTE(aalhendi): Source-backs helper 0x8006b82c. Intersections live on the
 	// split plane; callers prefill dst->z, matching retail scratchpad 0xdc/0xf4.
@@ -370,7 +370,7 @@ static inline void RenderBucket_WaterSplitInterpolateVertex(struct RenderBucketD
                                                             int hasTexture, s16 splitLine)
 {
 	int denom = (s16)(to->xy >> 16) - (s16)(from->xy >> 16);
-	int factor = CTR_MipsSll(from->splitDist, 16) / denom;
+	int factor = (denom != 0) ? (CTR_MipsSll(from->splitDist, 16) / denom) : 0;
 	u32 colorHelper = (u32)ctx->inst->funcPtr[3];
 
 	// This split clips against model-space Y, not the depth plane used by 0x8006b4c8.
