@@ -2877,6 +2877,70 @@ internal int NativeAudio_RenderFramesNoLock(s16 *out, int frameCount)
 				const s32 gainR = ((s32)voice->attr.volume.right * masterR) >> 15;
 				const int audible = (gainL != 0) || (gainR != 0);
 
+				/* Fast path: infinite Sustain (rateAllOnes) -> adsrLevel is constant for the entire VBlank! */
+				const int constSustain = (voice->adsrPhase == NATIVE_AUDIO_ADSR_SUSTAIN) &&
+				                         NativeAudio_AdsrRateIsAllOnes((voice->attr.sr >> 2) & 0x1f, voice->attr.sr & 3, 7);
+
+				if (constSustain)
+				{
+					const s32 envL = (voice->adsrLevel >= NATIVE_AUDIO_ADSR_MAX) ? gainL : ((gainL * voice->adsrLevel) >> 15);
+					const s32 envR = (voice->adsrLevel >= NATIVE_AUDIO_ADSR_MAX) ? gainR : ((gainR * voice->adsrLevel) >> 15);
+					const int envAudible = (envL != 0) || (envR != 0);
+					struct NativeAudioVoiceStream *st = &voice->stream;
+					u32 pc = st->pitchCounter;
+
+					if (envAudible)
+					{
+						for (int f = 0; f < chunk; f++)
+						{
+							const int sampleIndex = (int)(pc >> NATIVE_AUDIO_PITCH_SAMPLE_SHIFT);
+							const int frac = (int)((pc >> 4) & 0xffu);
+							const int prev = (sampleIndex > 0) ? st->decoded[sampleIndex - 1] : st->hist[2];
+							const int curr = st->decoded[sampleIndex];
+							const int sample = prev + (((curr - prev) * frac) >> 8);
+							mixBuf[f * 2] += (sample * envL) >> 15;
+							mixBuf[f * 2 + 1] += (sample * envR) >> 15;
+
+							pc += pitchDelta;
+							if (pc >= NATIVE_AUDIO_PITCH_BLOCK_SPAN)
+							{
+								st->pitchCounter = pc;
+								while (st->pitchCounter >= NATIVE_AUDIO_PITCH_BLOCK_SPAN)
+								{
+									st->pitchCounter -= NATIVE_AUDIO_PITCH_BLOCK_SPAN;
+									if (!NativeAudio_VoiceStreamAdvanceBlock(voice))
+									{
+										NativeAudio_AdsrForceOff(voice);
+										goto next_ps2_voice;
+									}
+								}
+								pc = st->pitchCounter;
+							}
+						}
+					}
+					else
+					{
+						pc += pitchDelta * (u32)chunk;
+						if (pc >= NATIVE_AUDIO_PITCH_BLOCK_SPAN)
+						{
+							st->pitchCounter = pc;
+							while (st->pitchCounter >= NATIVE_AUDIO_PITCH_BLOCK_SPAN)
+							{
+								st->pitchCounter -= NATIVE_AUDIO_PITCH_BLOCK_SPAN;
+								if (!NativeAudio_VoiceStreamAdvanceBlock(voice))
+								{
+									NativeAudio_AdsrForceOff(voice);
+									goto next_ps2_voice;
+								}
+							}
+							pc = st->pitchCounter;
+						}
+					}
+					st->pitchCounter = pc;
+				next_ps2_voice:
+					continue;
+				}
+
 				for (int f = 0; f < chunk; f++)
 				{
 					if (voice->adsrPhase == NATIVE_AUDIO_ADSR_OFF)

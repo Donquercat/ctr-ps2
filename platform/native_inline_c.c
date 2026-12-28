@@ -204,5 +204,80 @@ s32 CFC2_S(s32 reg)
 
 s32 doCOP2(s32 op)
 {
+#if defined(CTR_PS2)
+	/* Constant-folded inline fast paths when called with compile-time GTE opcodes */
+	if (op == 0x01400006) /* NCLIP */
+	{
+		const s32 sx0 = C2_SX0, sy0 = C2_SY0;
+		const s32 sx1 = C2_SX1, sy1 = C2_SY1;
+		const s32 sx2 = C2_SX2, sy2 = C2_SY2;
+		C2_MAC0 = sx0 * (sy1 - sy2) + sx1 * (sy2 - sy0) + sx2 * (sy0 - sy1);
+		C2_FLAG = 0;
+		return 1;
+	}
+	if (op == 0x0168002E) /* AVSZ4 */
+	{
+		const s64 z = (s64)C2_ZSF4 * ((s32)C2_SZ0 + (s32)C2_SZ1 + (s32)C2_SZ2 + (s32)C2_SZ3);
+		u32 flag = 0;
+		if (z > 0x7fffffffLL) flag |= (1u << 31) | (1u << 16);
+		if (z < -0x80000000LL) flag |= (1u << 31) | (1u << 15);
+		C2_MAC0 = (s32)z;
+		s32 otz = (s32)(z >> 12);
+		if (otz > 0xffff) { flag |= (1u << 31) | (1u << 18); otz = 0xffff; }
+		else if (otz < 0) { flag |= (1u << 31) | (1u << 18); otz = 0; }
+		C2_OTZ = (u16)otz;
+		C2_FLAG = flag;
+		return 1;
+	}
+	if (op == 0x0158002D) /* AVSZ3 */
+	{
+		const s64 z = (s64)C2_ZSF3 * ((s32)C2_SZ1 + (s32)C2_SZ2 + (s32)C2_SZ3);
+		u32 flag = 0;
+		if (z > 0x7fffffffLL) flag |= (1u << 31) | (1u << 16);
+		if (z < -0x80000000LL) flag |= (1u << 31) | (1u << 15);
+		C2_MAC0 = (s32)z;
+		s32 otz = (s32)(z >> 12);
+		if (otz > 0xffff) { flag |= (1u << 31) | (1u << 18); otz = 0xffff; }
+		else if (otz < 0) { flag |= (1u << 31) | (1u << 18); otz = 0; }
+		C2_OTZ = (u16)otz;
+		C2_FLAG = flag;
+		return 1;
+	}
+	if (op == 0x0280030) /* RTPT (sf=1, lm=0) */
+	{
+		GTE_FastRTPT_SF1_LM0();
+		return 1;
+	}
+	if (op == 0x0180001) /* RTPS (sf=1, lm=0) */
+	{
+		GTE_FastRTPS_SF1_LM0();
+		return 1;
+	}
+	if (op == 0x0480012) /* RT / RTV0TR */
+	{
+		GTE_FastRT_TR_V0();
+		return 1;
+	}
+	if (op == 0x0486012) /* RTV0 */
+	{
+		GTE_FastRTV_NoTR(0);
+		return 1;
+	}
+	if (op == 0x048E012) /* RTV1 */
+	{
+		GTE_FastRTV_NoTR(1);
+		return 1;
+	}
+	if (op == 0x0496012) /* RTV2 */
+	{
+		GTE_FastRTV_NoTR(2);
+		return 1;
+	}
+	if (op == 0x049E012) /* RTIR */
+	{
+		GTE_FastRTV_NoTR(3);
+		return 1;
+	}
+#endif
 	return GTE_operator(op);
 }

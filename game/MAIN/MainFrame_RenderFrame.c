@@ -25,6 +25,12 @@ extern char **lngStrings CTR_PSX_MATCH_SECTION(".sbss");
 #define MAINFRAME_PERF_END(bucket)   ((void)0)
 #endif
 
+#if defined(CTR_PS2)
+#include <timer.h>
+extern u64 g_ps2ProfInstTicks;
+extern u64 g_ps2ProfLevTicks;
+#endif
+
 #ifdef CTR_PS2_INTERP60
 extern int g_ps2InterpSubframe;
 extern int g_ps2InterpActive;
@@ -1194,7 +1200,15 @@ DrawFinalLap:
 	MAINFRAME_PERF_END(NATIVE_PERF_BUCKET_MAINFRAME_EFFECTS);
 
 	MAINFRAME_PERF_BEGIN(NATIVE_PERF_BUCKET_MAINFRAME_EXECUTE_INSTANCES);
+#if defined(CTR_PS2)
+	{
+		u32 tInst0 = cpu_ticks();
+		RenderBucket_ExecuteAllInstances(gGT);
+		g_ps2ProfInstTicks += (u32)(cpu_ticks() - tInst0);
+	}
+#else
 	RenderBucket_ExecuteAllInstances(gGT);
+#endif
 	MAINFRAME_PERF_END(NATIVE_PERF_BUCKET_MAINFRAME_EXECUTE_INSTANCES);
 
 	MAINFRAME_PERF_BEGIN(NATIVE_PERF_BUCKET_MAINFRAME_EFFECTS);
@@ -1214,17 +1228,20 @@ DrawFinalLap:
 
 	if (((gGT->renderFlags & RENDER_FLAG_DRAW_LEVEL) != 0) && (ptr_mesh_info != 0))
 	{
-#ifdef CTR_PS2_INTERP60
-extern int g_ps2InterpSubframe;
-extern int g_ps2InterpActive;
-#endif
-
 #ifdef CTR_INTERNAL
 		if (gCtrDebugSkipLevelGeometry == 0)
 #endif
 		{
 			MAINFRAME_PERF_BEGIN(NATIVE_PERF_BUCKET_MAINFRAME_LEVEL_GEOMETRY);
+#if defined(CTR_PS2)
+			{
+				u32 tLev0 = cpu_ticks();
+				RenderAllLevelGeometry(gGT, lev, ptr_mesh_info);
+				g_ps2ProfLevTicks += (u32)(cpu_ticks() - tLev0);
+			}
+#else
 			RenderAllLevelGeometry(gGT, lev, ptr_mesh_info);
+#endif
 			MAINFRAME_PERF_END(NATIVE_PERF_BUCKET_MAINFRAME_LEVEL_GEOMETRY);
 		}
 

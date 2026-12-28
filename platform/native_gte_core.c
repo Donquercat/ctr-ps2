@@ -325,6 +325,243 @@ internal int GTE_RotTransPers(int idx, int lm)
 	return h_over_sz3;
 }
 
+/* Dedicated no-switch fast paths for the hottest GTE ops on PS2 (sf=1, lm=0) */
+void GTE_FastRTPT_SF1_LM0(void)
+{
+	const s32 r11 = C2_R11, r12 = C2_R12, r13 = C2_R13;
+	const s32 r21 = C2_R21, r22 = C2_R22, r23 = C2_R23;
+	const s32 r31 = C2_R31, r32 = C2_R32, r33 = C2_R33;
+	const s64 tx = (s64)C2_TRX * 4096;
+	const s64 ty = (s64)C2_TRY * 4096;
+	const s64 tz = (s64)C2_TRZ * 4096;
+	const u16 hVal = C2_H;
+	const s64 ofx = (s64)C2_OFX;
+	const s64 ofy = (s64)C2_OFY;
+	u32 flag = 0;
+
+	u16 sz0 = C2_SZ3;
+	u16 sz1 = 0, sz2 = 0, sz3 = 0;
+	s32 mac1 = 0, mac2 = 0, mac3 = 0;
+	s32 ir1 = 0, ir2 = 0, ir3 = 0;
+	u32 sxyOut[3];
+	int h_over_sz3 = 0;
+
+	for (int v = 0; v < 3; v++)
+	{
+		const s32 vx = gteRegs.CP2D.p[v << 1].sw.l;
+		const s32 vy = gteRegs.CP2D.p[v << 1].sw.h;
+		const s32 vz = gteRegs.CP2D.p[(v << 1) + 1].sw.l;
+
+		const s64 a1 = tx + (s64)(r11 * vx) + (s64)(r12 * vy) + (s64)(r13 * vz);
+		const s64 a2 = ty + (s64)(r21 * vx) + (s64)(r22 * vy) + (s64)(r23 * vz);
+		const s64 a3 = tz + (s64)(r31 * vx) + (s64)(r32 * vy) + (s64)(r33 * vz);
+
+		if (a1 > (s64)0x7ffffffffffLL) flag |= (1u << 31) | (1u << 30);
+		if (a1 < (s64)-0x8000000000LL) flag |= (1u << 31) | (1u << 27);
+		if (a2 > (s64)0x7ffffffffffLL) flag |= (1u << 31) | (1u << 29);
+		if (a2 < (s64)-0x8000000000LL) flag |= (1u << 31) | (1u << 26);
+		if (a3 > (s64)0x7ffffffffffLL) flag |= (1u << 31) | (1u << 28);
+		if (a3 < (s64)-0x8000000000LL) flag |= (1u << 31) | (1u << 25);
+
+		mac1 = (s32)(a1 >> 12);
+		mac2 = (s32)(a2 >> 12);
+		mac3 = (s32)(a3 >> 12);
+
+		ir1 = mac1;
+		if (ir1 > 0x7fff) { flag |= (1u << 31) | (1u << 24); ir1 = 0x7fff; }
+		else if (ir1 < -0x8000) { flag |= (1u << 31) | (1u << 24); ir1 = -0x8000; }
+
+		ir2 = mac2;
+		if (ir2 > 0x7fff) { flag |= (1u << 31) | (1u << 23); ir2 = 0x7fff; }
+		else if (ir2 < -0x8000) { flag |= (1u << 31) | (1u << 23); ir2 = -0x8000; }
+
+		ir3 = mac3;
+		if (ir3 > 0x7fff) { flag |= (1u << 22); ir3 = 0x7fff; }
+		else if (ir3 < -0x8000) { flag |= (1u << 22); ir3 = -0x8000; }
+
+		s32 szTmp = mac3;
+		if (szTmp > 0xffff) { flag |= (1u << 31) | (1u << 18); szTmp = 0xffff; }
+		else if (szTmp < 0) { flag |= (1u << 31) | (1u << 18); szTmp = 0; }
+		u16 szCur = (u16)szTmp;
+		if (v == 0) sz1 = szCur;
+		else if (v == 1) sz2 = szCur;
+		else sz3 = szCur;
+
+		u32 divRes = gte_divide(hVal, szCur);
+		if (divRes == 0xffffffffu) { flag |= (1u << 31) | (1u << 17); divRes = 0x1ffffu; }
+		else if (divRes > 0x1ffffu) { divRes = 0x1ffffu; }
+		h_over_sz3 = (int)divRes;
+
+		const s64 fx = ofx + (s64)ir1 * h_over_sz3;
+		if (fx > 0x7fffffffLL) flag |= (1u << 31) | (1u << 16);
+		if (fx < -0x80000000LL) flag |= (1u << 31) | (1u << 15);
+		s32 sx = (s32)(fx >> 16);
+		if (sx > 0x3ff) { flag |= (1u << 31) | (1u << 14); sx = 0x3ff; }
+		else if (sx < -0x400) { flag |= (1u << 31) | (1u << 14); sx = -0x400; }
+
+		const s64 fy = ofy + (s64)ir2 * h_over_sz3;
+		if (fy > 0x7fffffffLL) flag |= (1u << 31) | (1u << 16);
+		if (fy < -0x80000000LL) flag |= (1u << 31) | (1u << 15);
+		s32 sy = (s32)(fy >> 16);
+		if (sy > 0x3ff) { flag |= (1u << 31) | (1u << 13); sy = 0x3ff; }
+		else if (sy < -0x400) { flag |= (1u << 31) | (1u << 13); sy = -0x400; }
+
+		sxyOut[v] = ((u32)(u16)(s16)sx) | (((u32)(u16)(s16)sy) << 16);
+	}
+
+	C2_MAC1 = mac1;
+	C2_MAC2 = mac2;
+	C2_MAC3 = mac3;
+	C2_IR1 = (s16)ir1;
+	C2_IR2 = (s16)ir2;
+	C2_IR3 = (s16)ir3;
+	C2_SZ0 = sz0;
+	C2_SZ1 = sz1;
+	C2_SZ2 = sz2;
+	C2_SZ3 = sz3;
+	C2_SXY0 = sxyOut[0];
+	C2_SXY1 = sxyOut[1];
+	C2_SXY2 = sxyOut[2];
+
+	const s64 fdp = (s64)C2_DQB + ((s64)C2_DQA * h_over_sz3);
+	if (fdp > 0x7fffffffLL) flag |= (1u << 31) | (1u << 16);
+	if (fdp < -0x80000000LL) flag |= (1u << 31) | (1u << 15);
+	C2_MAC0 = (s32)fdp;
+	s32 ir0 = (s32)(fdp >> 12);
+	if (ir0 < 0 || ir0 > 0x1000) flag |= (1u << 12);
+	if (ir0 > 0x1000) ir0 = 0x1000;
+	else if (ir0 < 0) ir0 = 0;
+	C2_IR0 = (s16)ir0;
+	C2_FLAG = flag;
+}
+
+void GTE_FastRTPS_SF1_LM0(void)
+{
+	const s32 vx = C2_VX0;
+	const s32 vy = C2_VY0;
+	const s32 vz = C2_VZ0;
+	u32 flag = 0;
+
+	const s64 a1 = (s64)C2_TRX * 4096 + (s64)(C2_R11 * vx) + (s64)(C2_R12 * vy) + (s64)(C2_R13 * vz);
+	const s64 a2 = (s64)C2_TRY * 4096 + (s64)(C2_R21 * vx) + (s64)(C2_R22 * vy) + (s64)(C2_R23 * vz);
+	const s64 a3 = (s64)C2_TRZ * 4096 + (s64)(C2_R31 * vx) + (s64)(C2_R32 * vy) + (s64)(C2_R33 * vz);
+
+	if (a1 > (s64)0x7ffffffffffLL) flag |= (1u << 31) | (1u << 30);
+	if (a1 < (s64)-0x8000000000LL) flag |= (1u << 31) | (1u << 27);
+	if (a2 > (s64)0x7ffffffffffLL) flag |= (1u << 31) | (1u << 29);
+	if (a2 < (s64)-0x8000000000LL) flag |= (1u << 31) | (1u << 26);
+	if (a3 > (s64)0x7ffffffffffLL) flag |= (1u << 31) | (1u << 28);
+	if (a3 < (s64)-0x8000000000LL) flag |= (1u << 31) | (1u << 25);
+
+	const s32 mac1 = (s32)(a1 >> 12);
+	const s32 mac2 = (s32)(a2 >> 12);
+	const s32 mac3 = (s32)(a3 >> 12);
+	C2_MAC1 = mac1;
+	C2_MAC2 = mac2;
+	C2_MAC3 = mac3;
+
+	s32 ir1 = mac1;
+	if (ir1 > 0x7fff) { flag |= (1u << 31) | (1u << 24); ir1 = 0x7fff; }
+	else if (ir1 < -0x8000) { flag |= (1u << 31) | (1u << 24); ir1 = -0x8000; }
+	s32 ir2 = mac2;
+	if (ir2 > 0x7fff) { flag |= (1u << 31) | (1u << 23); ir2 = 0x7fff; }
+	else if (ir2 < -0x8000) { flag |= (1u << 31) | (1u << 23); ir2 = -0x8000; }
+	s32 ir3 = mac3;
+	if (ir3 > 0x7fff) { flag |= (1u << 22); ir3 = 0x7fff; }
+	else if (ir3 < -0x8000) { flag |= (1u << 22); ir3 = -0x8000; }
+	C2_IR1 = (s16)ir1;
+	C2_IR2 = (s16)ir2;
+	C2_IR3 = (s16)ir3;
+
+	s32 szTmp = mac3;
+	if (szTmp > 0xffff) { flag |= (1u << 31) | (1u << 18); szTmp = 0xffff; }
+	else if (szTmp < 0) { flag |= (1u << 31) | (1u << 18); szTmp = 0; }
+	C2_SZ0 = C2_SZ1;
+	C2_SZ1 = C2_SZ2;
+	C2_SZ2 = C2_SZ3;
+	C2_SZ3 = (u16)szTmp;
+
+	u32 divRes = gte_divide(C2_H, (u16)szTmp);
+	if (divRes == 0xffffffffu) { flag |= (1u << 31) | (1u << 17); divRes = 0x1ffffu; }
+	else if (divRes > 0x1ffffu) { divRes = 0x1ffffu; }
+	const int h_over_sz3 = (int)divRes;
+
+	const s64 fx = (s64)C2_OFX + (s64)ir1 * h_over_sz3;
+	if (fx > 0x7fffffffLL) flag |= (1u << 31) | (1u << 16);
+	if (fx < -0x80000000LL) flag |= (1u << 31) | (1u << 15);
+	s32 sx = (s32)(fx >> 16);
+	if (sx > 0x3ff) { flag |= (1u << 31) | (1u << 14); sx = 0x3ff; }
+	else if (sx < -0x400) { flag |= (1u << 31) | (1u << 14); sx = -0x400; }
+
+	const s64 fy = (s64)C2_OFY + (s64)ir2 * h_over_sz3;
+	if (fy > 0x7fffffffLL) flag |= (1u << 31) | (1u << 16);
+	if (fy < -0x80000000LL) flag |= (1u << 31) | (1u << 15);
+	s32 sy = (s32)(fy >> 16);
+	if (sy > 0x3ff) { flag |= (1u << 31) | (1u << 13); sy = 0x3ff; }
+	else if (sy < -0x400) { flag |= (1u << 31) | (1u << 13); sy = -0x400; }
+
+	C2_SXY0 = C2_SXY1;
+	C2_SXY1 = C2_SXY2;
+	C2_SXY2 = ((u32)(u16)(s16)sx) | (((u32)(u16)(s16)sy) << 16);
+
+	const s64 fdp = (s64)C2_DQB + ((s64)C2_DQA * h_over_sz3);
+	if (fdp > 0x7fffffffLL) flag |= (1u << 31) | (1u << 16);
+	if (fdp < -0x80000000LL) flag |= (1u << 31) | (1u << 15);
+	C2_MAC0 = (s32)fdp;
+	s32 ir0 = (s32)(fdp >> 12);
+	if (ir0 < 0 || ir0 > 0x1000) flag |= (1u << 12);
+	if (ir0 > 0x1000) ir0 = 0x1000;
+	else if (ir0 < 0) ir0 = 0;
+	C2_IR0 = (s16)ir0;
+	C2_FLAG = flag;
+}
+
+void GTE_FastRT_TR_V0(void)
+{
+	const s32 vx = C2_VX0, vy = C2_VY0, vz = C2_VZ0;
+	u32 flag = 0;
+	const s64 a1 = (s64)C2_TRX * 4096 + (s64)(C2_R11 * vx) + (s64)(C2_R12 * vy) + (s64)(C2_R13 * vz);
+	const s64 a2 = (s64)C2_TRY * 4096 + (s64)(C2_R21 * vx) + (s64)(C2_R22 * vy) + (s64)(C2_R23 * vz);
+	const s64 a3 = (s64)C2_TRZ * 4096 + (s64)(C2_R31 * vx) + (s64)(C2_R32 * vy) + (s64)(C2_R33 * vz);
+	if (a1 > (s64)0x7ffffffffffLL) flag |= (1u << 31) | (1u << 30);
+	if (a1 < (s64)-0x8000000000LL) flag |= (1u << 31) | (1u << 27);
+	if (a2 > (s64)0x7ffffffffffLL) flag |= (1u << 31) | (1u << 29);
+	if (a2 < (s64)-0x8000000000LL) flag |= (1u << 31) | (1u << 26);
+	if (a3 > (s64)0x7ffffffffffLL) flag |= (1u << 31) | (1u << 28);
+	if (a3 < (s64)-0x8000000000LL) flag |= (1u << 31) | (1u << 25);
+	s32 m1 = (s32)(a1 >> 12), m2 = (s32)(a2 >> 12), m3 = (s32)(a3 >> 12);
+	C2_MAC1 = m1; C2_MAC2 = m2; C2_MAC3 = m3;
+	if (m1 > 0x7fff) { flag |= (1u << 31) | (1u << 24); m1 = 0x7fff; }
+	else if (m1 < -0x8000) { flag |= (1u << 31) | (1u << 24); m1 = -0x8000; }
+	if (m2 > 0x7fff) { flag |= (1u << 31) | (1u << 23); m2 = 0x7fff; }
+	else if (m2 < -0x8000) { flag |= (1u << 31) | (1u << 23); m2 = -0x8000; }
+	if (m3 > 0x7fff) { flag |= (1u << 22); m3 = 0x7fff; }
+	else if (m3 < -0x8000) { flag |= (1u << 22); m3 = -0x8000; }
+	C2_IR1 = (s16)m1; C2_IR2 = (s16)m2; C2_IR3 = (s16)m3;
+	C2_FLAG = flag;
+}
+
+void GTE_FastRTV_NoTR(int v)
+{
+	const s32 vx = (v < 3) ? gteRegs.CP2D.p[v << 1].sw.l : C2_IR1;
+	const s32 vy = (v < 3) ? gteRegs.CP2D.p[v << 1].sw.h : C2_IR2;
+	const s32 vz = (v < 3) ? gteRegs.CP2D.p[(v << 1) + 1].sw.l : C2_IR3;
+	u32 flag = 0;
+	const s64 a1 = (s64)(C2_R11 * vx) + (s64)(C2_R12 * vy) + (s64)(C2_R13 * vz);
+	const s64 a2 = (s64)(C2_R21 * vx) + (s64)(C2_R22 * vy) + (s64)(C2_R23 * vz);
+	const s64 a3 = (s64)(C2_R31 * vx) + (s64)(C2_R32 * vy) + (s64)(C2_R33 * vz);
+	s32 m1 = (s32)(a1 >> 12), m2 = (s32)(a2 >> 12), m3 = (s32)(a3 >> 12);
+	C2_MAC1 = m1; C2_MAC2 = m2; C2_MAC3 = m3;
+	if (m1 > 0x7fff) { flag |= (1u << 31) | (1u << 24); m1 = 0x7fff; }
+	else if (m1 < -0x8000) { flag |= (1u << 31) | (1u << 24); m1 = -0x8000; }
+	if (m2 > 0x7fff) { flag |= (1u << 31) | (1u << 23); m2 = 0x7fff; }
+	else if (m2 < -0x8000) { flag |= (1u << 31) | (1u << 23); m2 = -0x8000; }
+	if (m3 > 0x7fff) { flag |= (1u << 22); m3 = 0x7fff; }
+	else if (m3 < -0x8000) { flag |= (1u << 22); m3 = -0x8000; }
+	C2_IR1 = (s16)m1; C2_IR2 = (s16)m2; C2_IR3 = (s16)m3;
+	C2_FLAG = flag;
+}
+
 int GTE_operator(int op)
 {
 	int v;

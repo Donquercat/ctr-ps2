@@ -109,6 +109,9 @@ extern u32 g_ps2StatTPageUploads;
 extern u32 g_ps2StatClutUploads;
 extern u64 g_ps2ProfTexUpTicks;
 u64 g_ps2ProfParseTicks = 0;
+u64 g_ps2ProfLogicTicks = 0;
+u64 g_ps2ProfInstTicks = 0;
+u64 g_ps2ProfLevTicks = 0;
 global_variable u32 s_profLastFrameTick = 0;
 global_variable u32 s_profSceneStartTick = 0;
 global_variable u32 s_profFrameCount = 0;
@@ -116,6 +119,9 @@ global_variable u64 s_profAccumFrameTicks = 0;
 global_variable u64 s_profAccumSceneTicks = 0;
 global_variable u64 s_profAccumParseTicks = 0;
 global_variable u64 s_profAccumTexUpTicks = 0;
+global_variable u64 s_profAccumLogicTicks = 0;
+global_variable u64 s_profAccumInstTicks = 0;
+global_variable u64 s_profAccumLevTicks = 0;
 global_variable u64 s_profAccumAudioTicks = 0;
 global_variable u64 s_profAccumVsyncTicks = 0;
 global_variable u64 s_profAccumSwapTicks = 0;
@@ -253,6 +259,9 @@ void Platform_EndScene(void)
 			s_profAccumFrameTicks += (u32)(tAfterSwap - s_profLastFrameTick);
 			s_profAccumParseTicks += g_ps2ProfParseTicks;
 			s_profAccumTexUpTicks += g_ps2ProfTexUpTicks;
+			s_profAccumLogicTicks += g_ps2ProfLogicTicks;
+			s_profAccumInstTicks += g_ps2ProfInstTicks;
+			s_profAccumLevTicks += g_ps2ProfLevTicks;
 			s_profAccumTris += g_ps2StatTris;
 			s_profAccumSplits += g_ps2StatSplits;
 			s_profAccumTpUp += g_ps2StatTPageUploads;
@@ -267,6 +276,9 @@ void Platform_EndScene(void)
 				float avgSceneMs = (float)s_profAccumSceneTicks / denom;
 				float avgParseMs = (float)s_profAccumParseTicks / denom;
 				float avgTexUpMs = (float)s_profAccumTexUpTicks / denom;
+				float avgLogicMs = (float)s_profAccumLogicTicks / denom;
+				float avgInstMs = (float)s_profAccumInstTicks / denom;
+				float avgLevMs = (float)s_profAccumLevTicks / denom;
 				float avgGsMs = avgSceneMs - avgParseMs - avgTexUpMs;
 				if (avgGsMs < 0.0f) avgGsMs = 0.0f;
 				float avgAudioMs = (float)s_profAccumAudioTicks / denom;
@@ -281,8 +293,8 @@ void Platform_EndScene(void)
 					if (pf != NULL)
 					{
 						s_perfFileOpened = 1;
-						fprintf(pf, "[CTR PS2 PERF] fps=%.1f | frame=%.1fms (game=%.1f parse=%.1f gs=%.1f texUp=%.1f audio=%.1f vsync=%.1f swap=%.1f) | tris=%u splits=%u tpUp=%u clutUp=%u\n",
-						        fps, avgFrameMs, avgGameMs, avgParseMs, avgGsMs, avgTexUpMs, avgAudioMs, avgVsyncMs, avgSwapMs,
+						fprintf(pf, "[CTR PS2 PERF] fps=%.1f | frame=%.1fms (game=%.1f[log=%.1f inst=%.1f lev=%.1f] parse=%.1f gs=%.1f texUp=%.1f audio=%.1f vsync=%.1f) | tris=%u splits=%u tpUp=%u clutUp=%u\n",
+						        fps, avgFrameMs, avgGameMs, avgLogicMs, avgInstMs, avgLevMs, avgParseMs, avgGsMs, avgTexUpMs, avgAudioMs, avgVsyncMs,
 						        (unsigned)(s_profAccumTris / s_profFrameCount),
 						        (unsigned)(s_profAccumSplits / s_profFrameCount),
 						        (unsigned)(s_profAccumTpUp / s_profFrameCount),
@@ -295,6 +307,9 @@ void Platform_EndScene(void)
 				s_profAccumSceneTicks = 0;
 				s_profAccumParseTicks = 0;
 				s_profAccumTexUpTicks = 0;
+				s_profAccumLogicTicks = 0;
+				s_profAccumInstTicks = 0;
+				s_profAccumLevTicks = 0;
 				s_profAccumAudioTicks = 0;
 				s_profAccumVsyncTicks = 0;
 				s_profAccumSwapTicks = 0;
@@ -307,6 +322,9 @@ void Platform_EndScene(void)
 		s_profLastFrameTick = tAfterSwap;
 		g_ps2ProfParseTicks = 0;
 		g_ps2ProfTexUpTicks = 0;
+		g_ps2ProfLogicTicks = 0;
+		g_ps2ProfInstTicks = 0;
+		g_ps2ProfLevTicks = 0;
 		g_ps2StatTris = 0;
 		g_ps2StatSplits = 0;
 		g_ps2StatTPageUploads = 0;

@@ -165,6 +165,11 @@ void ElimBG_SaveScreenshot_Full(struct GameTracker *gGT)
 
 void ElimBG_Activate(struct GameTracker *gGT)
 {
+#if defined(CTR_PS2)
+	/* Keep the crisp 640x480 frozen 3D scene live behind PAUSED instead of PS1 ElimBG VRAM screenshot capture */
+	(void)gGT;
+	return;
+#endif
 	u32 renderFlags = gGT->renderFlags;
 
 	pause_state = ELIM_BG_PAUSE_STATE_CAPTURE;

@@ -244,6 +244,11 @@ void StateZero(void)
 }
 #endif
 
+#if defined(CTR_PS2)
+#include <timer.h>
+extern u64 g_ps2ProfLogicTicks;
+#endif
+
 #ifdef CTR_PS2_INTERP60
 /*
  * Decoupled 30 Hz game logic + 60 FPS visual interpolation:
@@ -678,7 +683,13 @@ int main(void)
 #if defined(CTR_NATIVE) && defined(CTR_INTERNAL)
 				NativePerf_BeginScope(NATIVE_PERF_BUCKET_GAME_LOGIC);
 #endif
+#if defined(CTR_PS2)
+				u32 tLog0 = cpu_ticks();
+#endif
 				MainFrame_GameLogic(GAME_TRACKER, g_gamepadsPtr);
+#if defined(CTR_PS2)
+				g_ps2ProfLogicTicks += (u32)(cpu_ticks() - tLog0);
+#endif
 #if defined(CTR_NATIVE) && defined(CTR_INTERNAL)
 				NativePerf_EndScope(NATIVE_PERF_BUCKET_GAME_LOGIC);
 #endif
