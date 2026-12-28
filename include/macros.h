@@ -101,7 +101,9 @@ static inline u32 CTR_ReadU32LE(const void *src)
 static inline u32 CTR_ReadU32AlignedLE(const void *src)
 {
 #if defined(CTR_PS2)
-	return *(const u32 *)src;
+	u32 v;
+	__builtin_memcpy(&v, src, sizeof(v));
+	return v;
 #elif defined(CTR_NATIVE)
 	return CTR_ReadU32LE(src);
 #else
@@ -112,7 +114,9 @@ static inline u32 CTR_ReadU32AlignedLE(const void *src)
 static inline u16 CTR_ReadU16AlignedLE(const void *src)
 {
 #if defined(CTR_PS2)
-	return *(const u16 *)src;
+	u16 v;
+	__builtin_memcpy(&v, src, sizeof(v));
+	return v;
 #elif defined(CTR_NATIVE)
 	return CTR_ReadU16LE(src);
 #else
@@ -149,7 +153,7 @@ static inline void CTR_WriteU32LE(void *dst, u32 value)
 static inline void CTR_WriteU32AlignedLE(void *dst, u32 value)
 {
 #if defined(CTR_PS2)
-	*(u32 *)dst = value;
+	__builtin_memcpy(dst, &value, sizeof(value));
 #elif defined(CTR_NATIVE)
 	CTR_WriteU32LE(dst, value);
 #else

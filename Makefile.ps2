@@ -9,7 +9,7 @@ EE_BIN = ctr_ps2.elf
 EE_OBJS = platform/ps2/ps2_main.o build_ps2/freesd_irx.o build_ps2/audsrv_irx.o
 
 EE_INCS := -Iinclude -I. -I$(PS2DEV)/gsKit/include -I$(PS2SDK)/ports/include
-EE_CFLAGS := -std=gnu17 -O3 -DNDEBUG -fomit-frame-pointer -G0 \
+EE_CFLAGS := -std=gnu17 -O3 -DNDEBUG -fomit-frame-pointer -fno-strict-aliasing -G0 \
 	-DCTR_NATIVE -DCTR_PS2 -DCTR_PS2_EMBED_IRX \
 	-Wall -Wno-unused-function -Wno-unused-variable -Wno-sign-compare \
 	-Wno-missing-braces -Wno-switch

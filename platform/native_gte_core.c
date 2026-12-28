@@ -351,18 +351,24 @@ void GTE_FastRTPT_SF1_LM0(void)
 	const s64 tx = (s64)C2_TRX << 12;
 	const s64 ty = (s64)C2_TRY << 12;
 	const s64 tz = (s64)C2_TRZ << 12;
-	const u16 hVal = C2_H;
+	const u32 hVal = (u32)C2_H;
+#if defined(CTR_PS2)
+	const float fH = (float)(hVal << 16);
+#endif
 	const s64 ofx = (s64)C2_OFX;
 	const s64 ofy = (s64)C2_OFY;
 	u32 flag = 0;
 
-	u16 sz0 = C2_SZ3;
-	u16 sz1 = 0, sz2 = 0, sz3 = 0;
+	const u16 sz0 = C2_SZ3;
+	u16 szArr[3];
 	s32 mac1 = 0, mac2 = 0, mac3 = 0;
 	s32 ir1 = 0, ir2 = 0, ir3 = 0;
 	u32 sxyOut[3];
 	int h_over_sz3 = 0;
 
+#if defined(__GNUC__)
+#pragma GCC unroll 3
+#endif
 	for (int v = 0; v < 3; v++)
 	{
 		const s32 vx = gteRegs.CP2D.p[v << 1].sw.l;
@@ -392,15 +398,27 @@ void GTE_FastRTPT_SF1_LM0(void)
 		s32 szTmp = mac3;
 		if (szTmp > 0xffff) { flag |= (1u << 31) | (1u << 18); szTmp = 0xffff; }
 		else if (szTmp < 0) { flag |= (1u << 31) | (1u << 18); szTmp = 0; }
-		u16 szCur = (u16)szTmp;
-		if (v == 0) sz1 = szCur;
-		else if (v == 1) sz2 = szCur;
-		else sz3 = szCur;
+		const u32 szCur = (u32)szTmp;
+		szArr[v] = (u16)szCur;
 
-		u32 divRes = gte_divide(hVal, szCur);
+#if defined(CTR_PS2)
+		if (hVal >= (szCur << 1))
+		{
+			flag |= (1u << 31) | (1u << 17);
+			h_over_sz3 = 0x1ffff;
+		}
+		else
+		{
+			u32 divRes = (u32)(fH / (float)szCur + 0.5f);
+			if (divRes > 0x1ffffu) divRes = 0x1ffffu;
+			h_over_sz3 = (int)divRes;
+		}
+#else
+		u32 divRes = gte_divide((u16)hVal, (u16)szCur);
 		if (divRes == 0xffffffffu) { flag |= (1u << 31) | (1u << 17); divRes = 0x1ffffu; }
 		else if (divRes > 0x1ffffu) { divRes = 0x1ffffu; }
 		h_over_sz3 = (int)divRes;
+#endif
 
 		s32 sx = (s32)((ofx + (s64)ir1 * h_over_sz3) >> 16);
 		if (sx > 0x3ff) { flag |= (1u << 31) | (1u << 14); sx = 0x3ff; }
@@ -420,9 +438,9 @@ void GTE_FastRTPT_SF1_LM0(void)
 	C2_IR2 = (s16)ir2;
 	C2_IR3 = (s16)ir3;
 	C2_SZ0 = sz0;
-	C2_SZ1 = sz1;
-	C2_SZ2 = sz2;
-	C2_SZ3 = sz3;
+	C2_SZ1 = szArr[0];
+	C2_SZ2 = szArr[1];
+	C2_SZ3 = szArr[2];
 	C2_SXY0 = sxyOut[0];
 	C2_SXY1 = sxyOut[1];
 	C2_SXY2 = sxyOut[2];
@@ -470,15 +488,32 @@ void GTE_FastRTPS_SF1_LM0(void)
 	s32 szTmp = mac3;
 	if (szTmp > 0xffff) { flag |= (1u << 31) | (1u << 18); szTmp = 0xffff; }
 	else if (szTmp < 0) { flag |= (1u << 31) | (1u << 18); szTmp = 0; }
+	const u32 szCur = (u32)szTmp;
 	C2_SZ0 = C2_SZ1;
 	C2_SZ1 = C2_SZ2;
 	C2_SZ2 = C2_SZ3;
-	C2_SZ3 = (u16)szTmp;
+	C2_SZ3 = (u16)szCur;
 
-	u32 divRes = gte_divide(C2_H, (u16)szTmp);
+	int h_over_sz3;
+#if defined(CTR_PS2)
+	const u32 hVal = (u32)C2_H;
+	if (hVal >= (szCur << 1))
+	{
+		flag |= (1u << 31) | (1u << 17);
+		h_over_sz3 = 0x1ffff;
+	}
+	else
+	{
+		u32 divRes = (u32)((float)(hVal << 16) / (float)szCur + 0.5f);
+		if (divRes > 0x1ffffu) divRes = 0x1ffffu;
+		h_over_sz3 = (int)divRes;
+	}
+#else
+	u32 divRes = gte_divide(C2_H, (u16)szCur);
 	if (divRes == 0xffffffffu) { flag |= (1u << 31) | (1u << 17); divRes = 0x1ffffu; }
 	else if (divRes > 0x1ffffu) { divRes = 0x1ffffu; }
-	const int h_over_sz3 = (int)divRes;
+	h_over_sz3 = (int)divRes;
+#endif
 
 	s32 sx = (s32)(((s64)C2_OFX + (s64)ir1 * h_over_sz3) >> 16);
 	if (sx > 0x3ff) { flag |= (1u << 31) | (1u << 14); sx = 0x3ff; }

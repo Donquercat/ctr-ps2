@@ -122,6 +122,15 @@ u32 *ClearOTag(u32 *ot, int n)
 
 	ptag_list = (OT_TAG *)ot;
 
+#if defined(CTR_PS2)
+	u32 baseToken = NativeGpuLinks_FromHostPointer(&ptag_list[0]);
+	u32 *raw = ot;
+	raw[n - 1] = 0x00ffffffu;
+	for (int i = n - 2; i >= 0; --i)
+	{
+		raw[i] = baseToken + ((u32)(i + 1) << 2);
+	}
+#else
 	termPrim(&ptag_list[n - 1]);
 	setlen(&ptag_list[n - 1], 0);
 
@@ -130,6 +139,7 @@ u32 *ClearOTag(u32 *ot, int n)
 		setaddr(&ptag_list[i], &ptag_list[i + 1]);
 		setlen(&ptag_list[i], 0);
 	}
+#endif
 
 	return NULL;
 }
@@ -145,6 +155,15 @@ u32 *ClearOTagR(u32 *ot, int n)
 
 	ptag_list = (OT_TAG *)ot;
 
+#if defined(CTR_PS2)
+	u32 baseToken = NativeGpuLinks_FromHostPointer(&ptag_list[0]);
+	u32 *raw = ot;
+	raw[0] = 0x00ffffffu;
+	for (int i = 1; i < n; ++i)
+	{
+		raw[i] = baseToken + ((u32)(i - 1) << 2);
+	}
+#else
 	termPrim(ptag_list);
 	setlen(ptag_list, 0);
 
@@ -153,6 +172,7 @@ u32 *ClearOTagR(u32 *ot, int n)
 		setaddr(&ptag_list[i], &ptag_list[i - 1]);
 		setlen(&ptag_list[i], 0);
 	}
+#endif
 
 	return NULL;
 }

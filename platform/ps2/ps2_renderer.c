@@ -129,6 +129,11 @@ static u64 s_lastPrimReg = ~0ULL;
 static u64 s_lastTex0Reg = ~0ULL;
 static u32 s_lastBoundClutAddr = 0xffffffffu;
 static int s_texBaseSetupDone = 0;
+static s16 s_lastDrawPage = -1;
+static s16 s_lastDrawClut = -1;
+static int s_lastDrawFmt = -1;
+static int s_lastDrawSemiPass = -1;
+static int s_lastDrawSkip = 0;
 
 /* Active draw state set by native_gpu.c */
 static const GrVertex *s_vertexPtr = NULL;
@@ -248,6 +253,7 @@ internal void PS2Renderer_MarkVRAMDirty(int x, int y, int w, int h)
 	}
 
 	s_vramGenCounter++;
+	s_lastDrawPage = -1;
 
 	/* Mark overlapping CLUT zones (4 horizontal bands of 256 halfwords each) */
 	int z0 = x >> 8;
@@ -349,6 +355,7 @@ internal void PS2Renderer_TexFlush(void)
 
 	s_lastTex0Reg = ~0ULL;
 	s_lastBoundClutAddr = 0xffffffffu;
+	s_lastDrawPage = -1;
 
 	u64 *p_data = (u64 *)gsKit_heap_alloc(s_gs, 1, 16, GIF_AD);
 	if (p_data != NULL)
@@ -933,6 +940,7 @@ void NativeRenderer_BeginScene(void)
 	s_lastTex0Reg = ~0ULL;
 	s_lastBoundClutAddr = 0xffffffffu;
 	s_texBaseSetupDone = 0;
+	s_lastDrawPage = -1;
 	PS2Renderer_SetScissor(0, PS2_SCREEN_WIDTH - 1, 0, PS2_SCREEN_HEIGHT - 1);
 }
 
@@ -1467,9 +1475,6 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 	const int tw = (texFmt == TF_8_BIT) ? 7 : 8;
 	const int th = 8;
 
-	s16 lastPage = -1;
-	s16 lastClut = -1;
-	int lastSkipBatch = 0;
 	int t = 0;
 
 	while (t < triangles)
@@ -1490,9 +1495,10 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 			batch++;
 		}
 
-		if ((page != lastPage) || (!is16Bit && (clut != lastClut)))
+		if ((page != s_lastDrawPage) || (!is16Bit && (clut != s_lastDrawClut)) ||
+		    ((int)texFmt != s_lastDrawFmt) || (s_semiTransPass != s_lastDrawSemiPass))
 		{
-			lastSkipBatch = 0;
+			s_lastDrawSkip = 0;
 			u32 clutAddr = 0;
 			if (!is16Bit)
 			{
@@ -1500,9 +1506,11 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 				if (((s_semiTransPass == 1) && ((clSlot->stpFlags & 1u) == 0)) ||
 				    ((s_semiTransPass == 2) && ((clSlot->stpFlags & 2u) == 0)))
 				{
-					lastSkipBatch = 1;
-					lastPage = page;
-					lastClut = clut;
+					s_lastDrawSkip = 1;
+					s_lastDrawPage = page;
+					s_lastDrawClut = clut;
+					s_lastDrawFmt = (int)texFmt;
+					s_lastDrawSemiPass = s_semiTransPass;
 					t += batch;
 					continue;
 				}
@@ -1510,10 +1518,12 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 			}
 			PS2TPageSlot *tpSlot = PS2Renderer_GetOrUploadTPage(page, texFmt);
 			PS2Renderer_BindPS1TextureFast(tpSlot->vramAddr, tbw, psm, tw, th, clutAddr);
-			lastPage = page;
-			lastClut = clut;
+			s_lastDrawPage = page;
+			s_lastDrawClut = clut;
+			s_lastDrawFmt = (int)texFmt;
+			s_lastDrawSemiPass = s_semiTransPass;
 		}
-		else if (lastSkipBatch)
+		else if (s_lastDrawSkip)
 		{
 			t += batch;
 			continue;

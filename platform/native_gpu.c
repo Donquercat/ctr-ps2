@@ -1188,11 +1188,75 @@ void DrawAllSplits(void)
 
 #if defined(CTR_PS2)
 	g_ps2StatSplits += (u32)s_gpu.splitIndex;
-#endif
+	{
+		const GPUDrawSplit *prevSplit = NULL;
+		for (int i = 1; i <= s_gpu.splitIndex; i++)
+		{
+			const GPUDrawSplit *split = &s_gpu.splits[i];
+			const int tris = split->numVerts / 3;
+			if (tris <= 0)
+			{
+				continue;
+			}
+			const bool drawOnScreen = split->drawenv.dfe;
+			if ((split->drawenv.clip.w <= 0) || (split->drawenv.clip.h <= 0))
+			{
+				NativeRenderer_SetupClipMode(&split->drawenv.clip, &split->dispenv, drawOnScreen);
+				NativeRenderer_SetOffscreenState(&split->drawenv.clip, 0);
+				prevSplit = NULL;
+				continue;
+			}
+			if ((prevSplit == NULL) ||
+			    (split->drawenv.dfe != prevSplit->drawenv.dfe) ||
+			    (split->drawenv.clip.x != prevSplit->drawenv.clip.x) ||
+			    (split->drawenv.clip.y != prevSplit->drawenv.clip.y) ||
+			    (split->drawenv.clip.w != prevSplit->drawenv.clip.w) ||
+			    (split->drawenv.clip.h != prevSplit->drawenv.clip.h) ||
+			    (split->dispenv.disp.x != prevSplit->dispenv.disp.x) ||
+			    (split->dispenv.disp.y != prevSplit->dispenv.disp.y) ||
+			    (split->dispenv.disp.w != prevSplit->dispenv.disp.w) ||
+			    (split->dispenv.disp.h != prevSplit->dispenv.disp.h))
+			{
+				NativeRenderer_SetupClipMode(&split->drawenv.clip, &split->dispenv, drawOnScreen);
+				NativeRenderer_SetOffscreenState(&split->drawenv.clip, !drawOnScreen);
+				NativeRenderer_SetProjection(&split->drawenv.clip, &split->dispenv, !drawOnScreen);
+				prevSplit = split;
+			}
+			NativeRenderer_SetTexture(split->textureId, split->texFormat);
+			if (split->psxTexturedSemiTrans)
+			{
+				if ((split->blendMode == BM_AVERAGE) && (split->texFormat != TF_16_BIT))
+				{
+					NativeRenderer_SetBlendMode(BM_AVERAGE);
+					NativeRenderer_SetPSXTextureSemiTransPass(3);
+					NativeRenderer_DrawTriangles(split->startVertex, tris);
+					NativeRenderer_SetPSXTextureSemiTransPass(0);
+				}
+				else
+				{
+					NativeRenderer_SetBlendMode(BM_NONE);
+					NativeRenderer_SetPSXTextureSemiTransPass(1);
+					NativeRenderer_DrawTriangles(split->startVertex, tris);
+					NativeRenderer_SetBlendMode(split->blendMode);
+					NativeRenderer_SetPSXTextureSemiTransPass(2);
+					NativeRenderer_DrawTriangles(split->startVertex, tris);
+					NativeRenderer_SetPSXTextureSemiTransPass(0);
+				}
+			}
+			else
+			{
+				NativeRenderer_SetBlendMode(split->blendMode);
+				NativeRenderer_SetPSXTextureSemiTransPass(0);
+				NativeRenderer_DrawTriangles(split->startVertex, tris);
+			}
+		}
+	}
+#else
 	for (int i = 1; i <= s_gpu.splitIndex; i++)
 	{
 		DrawSplit(&s_gpu.splits[i]);
 	}
+#endif
 
 	ClearSplits();
 	NativePerf_EndScope(NATIVE_PERF_BUCKET_DRAW_ALL_SPLITS);
