@@ -212,7 +212,7 @@ int main(int argc, char *argv[])
 		return 1;
 	}
 
-	PS2_BootLog("[CTR PS2] Assets dir: %s (disc=%d)\n", NativeAssets_GetAssetDir(), NativeDiscImage_IsAvailable());
+	PS2_BootLog("[CTR PS2] Assets dir: %s (disc=%d)\n", NativeAssets_GetAssetDir(), s_nativeDiscImageAvailable);
 
 	if (!NativeAssets_Validate())
 	{
