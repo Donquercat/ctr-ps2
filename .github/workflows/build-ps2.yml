@@ -26,6 +26,7 @@ jobs:
       - name: Build ctr_ps2.elf
         shell: sh
         run: |
+          set +e
           export PS2DEV="${PS2DEV:-/usr/local/ps2dev}"
           export PS2SDK="${PS2SDK:-$PS2DEV/ps2sdk}"
           export GSKIT="${GSKIT:-$PS2DEV/gsKit}"
@@ -42,14 +43,15 @@ jobs:
           {
             echo "ENV: PS2DEV=$PS2DEV PS2SDK=$PS2SDK GSKIT=$GSKIT"
             echo "TOOLS: make=$(command -v make || echo missing) ee-gcc=$(command -v mips64r5900el-ps2-elf-gcc || command -v ee-gcc || echo missing) bin2c=$(command -v bin2c || echo missing)"
-            ls -la "$PS2DEV" "$PS2SDK/iop/irx" 2>&1 | head -n 40
             make -f Makefile.ps2 PS2_480P=${{ github.event.inputs.progressive_480p || '0' }}
           } > build.log 2>&1
           RC=$?
           cat build.log
           if [ "$RC" -ne 0 ]; then
-            MSG=$(tail -n 80 build.log | sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g')
-            echo "::error title=PS2 Build Log (rc=$RC)::$MSG"
+            HEAD_MSG=$(grep -n -E "error:|fatal error:|undefined reference|No such file|Stop\.|Makefile" build.log | head -n 40 | tr '\n' '|' | sed 's/%/%25/g')
+            TAIL_MSG=$(tail -n 40 build.log | tr '\n' '|' | sed 's/%/%25/g')
+            echo "::error title=Errors (rc=$RC)::$HEAD_MSG"
+            echo "::error title=Log Tail::$TAIL_MSG"
             exit "$RC"
           fi
 
