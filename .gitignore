@@ -1,0 +1,13 @@
+# Build outputs
+build/
+build_ps2/
+build-*/
+*.o
+*.elf
+*.bin
+*.cue
+*.iso
+*.log
+
+# Retail game assets (never commit)
+assets/

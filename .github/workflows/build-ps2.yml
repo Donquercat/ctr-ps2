@@ -1,0 +1,35 @@
+name: Build CTR PS2 ELF
+
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      progressive_480p:
+        description: 'Build 480p progressive instead of 480i NTSC'
+        required: false
+        default: '0'
+        type: choice
+        options:
+          - '0'
+          - '1'
+
+jobs:
+  build-ps2:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/ps2dev/ps2dev:latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build ctr_ps2.elf
+        run: |
+          make -f Makefile.ps2 PS2_480P=${{ github.event.inputs.progressive_480p || '0' }}
+
+      - name: Upload ctr_ps2.elf artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ctr_ps2-elf
+          path: ctr_ps2.elf
+          if-no-files-found: error

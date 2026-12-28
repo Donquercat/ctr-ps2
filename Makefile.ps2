@@ -1,0 +1,43 @@
+# PlayStation 2 (PS2SDK) Makefile for CTR Native
+#
+# Usage (inside ps2dev Docker container or WSL2 with PS2DEV/PS2SDK/GSKIT set):
+#   make -f Makefile.ps2
+#   make -f Makefile.ps2 PS2_480P=1
+#   make -f Makefile.ps2 clean
+
+EE_BIN = ctr_ps2.elf
+EE_OBJS = platform/ps2/ps2_main.o build_ps2/freesd_irx.o build_ps2/audsrv_irx.o
+
+EE_INCS := -Iinclude -I. -I$(PS2DEV)/gsKit/include -I$(PS2SDK)/ports/include
+EE_CFLAGS := -std=gnu17 -O2 -G0 \
+	-DCTR_NATIVE -DCTR_PS2 -DCTR_PS2_EMBED_IRX \
+	-Wall -Wno-unused-function -Wno-unused-variable -Wno-sign-compare \
+	-Wno-missing-braces -Wno-switch
+
+ifeq ($(PS2_480P),1)
+EE_CFLAGS += -DCTR_PS2_480P
+endif
+
+ifeq ($(USE_16BY9),1)
+EE_CFLAGS += -DUSE_16BY9
+endif
+
+EE_LDFLAGS := -L$(PS2DEV)/gsKit/lib -L$(PS2SDK)/ports/lib
+EE_LIBS := -lgskit -ldmakit -laudsrv -lpad -lmc -lpatches -lm
+
+all: build_ps2 $(EE_BIN)
+
+build_ps2:
+	mkdir -p build_ps2
+
+build_ps2/freesd_irx.c: $(PS2SDK)/iop/irx/freesd.irx | build_ps2
+	bin2c $< $@ freesd_irx
+
+build_ps2/audsrv_irx.c: $(PS2SDK)/iop/irx/audsrv.irx | build_ps2
+	bin2c $< $@ audsrv_irx
+
+clean:
+	rm -rf $(EE_BIN) $(EE_OBJS) build_ps2
+
+include $(PS2SDK)/samples/Makefile.pref
+include $(PS2SDK)/samples/Makefile.eeglobal

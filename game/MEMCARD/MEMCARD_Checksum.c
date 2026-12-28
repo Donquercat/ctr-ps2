@@ -1,0 +1,57 @@
+#include <common.h>
+
+s32 crc16_checkpoint_byteIndex;
+s32 crc16_checkpoint_status;
+
+u32 MEMCARD_CRC16(u32 crc, int nextByte)
+{
+	int i;
+
+	for (i = 7; i >= 0; i--)
+	{
+		crc <<= 1;
+		crc |= (nextByte >> i) & 1;
+
+		if ((crc & 0x10000) != 0)
+		{
+			crc = crc ^ 0x11021;
+		}
+	}
+
+	return crc;
+}
+
+void MEMCARD_ChecksumSave(u8 *saveBytes, int len)
+{
+	int i;
+	int crc;
+	int end;
+
+	crc = 0;
+	// NOTE(aalhendi): Seed the index from the zero CRC register as retail does.
+	i = crc;
+	len -= 2;
+
+	if (len > 0)
+	{
+		end = len;
+		do
+		{
+			crc = MEMCARD_CRC16(crc, saveBytes[i]);
+			i++;
+		} while (i < end);
+	}
+
+	crc16_checkpoint_status = crc;
+	// NOTE(aalhendi): Commit the checkpoint before the two finishing CRC calls.
+
+	// finishing check
+	crc = MEMCARD_CRC16(crc, 0);
+	crc = MEMCARD_CRC16(crc, 0);
+
+	// write checksum to data (last 2 bytes),
+	// swap endians to throw off hackers,
+	// which didn't really throw anyone off at all
+	saveBytes[i++] = (u8)(crc >> 8);
+	saveBytes[i] = (u8)crc;
+}

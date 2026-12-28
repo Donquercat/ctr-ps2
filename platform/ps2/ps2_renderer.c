@@ -1,0 +1,1111 @@
+/*
+ * PlayStation 2 Graphics Synthesizer (GS) 640x480 renderer for CTR Native.
+ *
+ * Implements include/platform/native_renderer.h using PS2SDK gsKit + dmaKit.
+ *
+ * Key design choices for 640x480 @ 60 FPS target:
+ * - Framebuffer: 640x480 double-buffered GS_PSM_CT16 (1.17 MiB eDRAM).
+ *   CTR sorts geometry with PS1 Ordering Tables (painter's algorithm), so the
+ *   GS Z-buffer is disabled, leaving ~2.8 MiB of eDRAM for textures & CLUTs.
+ * - Geometry: GrVertex coordinates from PS1 DISPENV (e.g. 512x216) are scaled
+ *   directly to 640x480 in floating-point before GS submission -> crisp 640x480
+ *   3D rendering instead of a blurred 240p upscale.
+ * - VRAM & Texture Cache: Keeps the 1 MiB PS1 VRAM mirror (1024x512x16-bit) in
+ *   EE main RAM with per-TPage (32) and per-CLUT-row (512) generation counters.
+ *   Native GS_PSM_T4 (4bpp), GS_PSM_T8 (8bpp), and GS_PSM_CT16 (16bpp) pages +
+ *   GS_PSM_CT32 CLUTs (with CSM1 swizzle for 8-bit) are cached in GS eDRAM.
+ * - PS1 color modulation (0x80 = 1.0x, 0xFF = 2.0x) matches GS TFX_MODULATE
+ *   natively, and all 4 PS1 semi-transparency modes map directly to GS ALPHA.
+ */
+
+#include <platform/native_renderer.h>
+#include <platform/native_log.h>
+#include <platform/native_gpu.h>
+#include <macros.h>
+
+#include <gsKit.h>
+#include <dmaKit.h>
+#include <gsInline.h>
+#include <kernel.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define PS2_SCREEN_WIDTH             640
+#define PS2_SCREEN_HEIGHT            480
+
+#define PS2_WHITE_TEXTURE_ID         1u
+#define PS2_VRAM_TEXTURE_ID          2u
+
+#define PS2_TPAGE_COUNT              32
+#define PS2_TPAGE_CACHE_SLOTS        24
+#define PS2_CLUT_CACHE_SLOTS         64
+#define PS2_TPAGE_MAX_BYTES          (256 * 256 / 2) /* 32 KiB for 4bpp/8bpp/16bpp PS1 TPage */
+
+/* Globals referenced by shared native_gpu.c / platform code */
+int g_cfg_bilinearFiltering = 0;
+int g_dbg_emulatorPaused = 0;
+int g_dbg_texturelessMode = 0;
+int g_dbg_wireframeMode = 0;
+int g_windowWidth = PS2_SCREEN_WIDTH;
+int g_windowHeight = PS2_SCREEN_HEIGHT;
+
+typedef struct
+{
+	u32 vramAddr; /* GS eDRAM byte address (allocated once at init) */
+	s16 page;     /* 0..31, or -1 if unused */
+	u8 texFormat; /* TexFormat: TF_4_BIT, TF_8_BIT, TF_16_BIT */
+	u8 valid;
+	u32 gen;      /* Snapshot of s_tpageGen[page] when uploaded */
+	u32 lastUsed; /* LRU frame/draw counter */
+} PS2TPageSlot;
+
+typedef struct
+{
+	u32 vramAddr; /* GS eDRAM byte address (1 KiB slot, holds 16 or 256 CT32 entries) */
+	s16 clut;     /* PS1 CLUT word, or -1 if unused */
+	u8 texFormat; /* TF_4_BIT or TF_8_BIT */
+	u8 semiPass;  /* 0 = normal, 1 = opaque-only, 2 = STP-only */
+	u32 gen;      /* Snapshot of s_clutRowGen[clutY] */
+	u32 lastUsed;
+} PS2ClutSlot;
+
+static GSGLOBAL *s_gs = NULL;
+
+/* 1 MiB PS1 VRAM mirror in EE RAM (64-byte aligned for DMA) */
+static u16 s_ps1Vram[VRAM_WIDTH * VRAM_HEIGHT] __attribute__((aligned(64)));
+static u32 s_tpageGen[PS2_TPAGE_COUNT];
+static u32 s_clutRowGen[VRAM_HEIGHT];
+static u32 s_vramGenCounter = 1;
+
+/* Staging buffers in EE RAM (64-byte aligned, flushed via SyncDCache before DMA) */
+static u8 s_tpageStaging[PS2_TPAGE_MAX_BYTES] __attribute__((aligned(64)));
+static u32 s_clutStaging[256] __attribute__((aligned(64)));
+static u16 s_presentStaging[512 * 256] __attribute__((aligned(64)));
+static u32 s_presentVramAddr = 0;
+
+static PS2TPageSlot s_tpageCache[PS2_TPAGE_CACHE_SLOTS];
+static PS2ClutSlot s_clutCache[PS2_CLUT_CACHE_SLOTS];
+static u32 s_lruTick = 1;
+
+/* Active draw state set by native_gpu.c */
+static const GrVertex *s_vertexPtr = NULL;
+static int s_vertexCount = 0;
+
+static TextureID s_boundTexture = PS2_WHITE_TEXTURE_ID;
+static TexFormat s_boundTexFormat = TF_16_BIT;
+static BlendMode s_blendMode = BM_NONE;
+static int s_semiTransPass = 0;
+static int s_offscreen = 0;
+
+static float s_scaleX = (float)PS2_SCREEN_WIDTH / 512.0f;
+static float s_scaleY = (float)PS2_SCREEN_HEIGHT / 216.0f;
+static int s_projW = 512;
+static int s_projH = 216;
+
+static int s_rendererInit = 0;
+
+/* Wait for hardware GS VSync (called by ps2_platform.c VSync()) */
+void PS2Renderer_WaitVSync(void)
+{
+	if (s_gs != NULL)
+	{
+		gsKit_vsync_wait();
+	}
+}
+
+internal u16 PS2Renderer_PackRGB24ToPSX15(u8 r, u8 g, u8 b)
+{
+	return (u16)(((r >> 3) & 0x1f) | (((g >> 3) & 0x1f) << 5) | (((b >> 3) & 0x1f) << 10));
+}
+
+internal u32 PS2Renderer_PSX15ToGS32(u16 c, int semiPass)
+{
+	/* PS1 0x0000 is always fully transparent cutout */
+	if (c == 0)
+	{
+		return 0x00000000u;
+	}
+
+	u32 stp = (c >> 15) & 1u;
+	if ((semiPass == 1) && (stp != 0))
+	{
+		/* Opaque-only pass: discard STP texels */
+		return 0x00000000u;
+	}
+	if ((semiPass == 2) && (stp == 0))
+	{
+		/* Semi-trans-only pass: discard non-STP texels */
+		return 0x00000000u;
+	}
+
+	u32 r = (c & 0x1fu) << 3;
+	u32 g = ((c >> 5) & 0x1fu) << 3;
+	u32 b = ((c >> 10) & 0x1fu) << 3;
+	/* GS alpha 0x80 = 1.0 */
+	return r | (g << 8) | (b << 16) | (0x80u << 24);
+}
+
+internal void PS2Renderer_MarkVRAMDirty(int x, int y, int w, int h)
+{
+	if ((w <= 0) || (h <= 0))
+	{
+		return;
+	}
+	if (x < 0)
+	{
+		w += x;
+		x = 0;
+	}
+	if (y < 0)
+	{
+		h += y;
+		y = 0;
+	}
+	if (x + w > VRAM_WIDTH)
+	{
+		w = VRAM_WIDTH - x;
+	}
+	if (y + h > VRAM_HEIGHT)
+	{
+		h = VRAM_HEIGHT - y;
+	}
+	if ((w <= 0) || (h <= 0))
+	{
+		return;
+	}
+
+	s_vramGenCounter++;
+
+	/* Mark CLUT rows */
+	for (int row = y; row < y + h; row++)
+	{
+		s_clutRowGen[row] = s_vramGenCounter;
+	}
+
+	/* Mark overlapping PS1 TPages (16 cols x 2 rows of 64x256 16-bit halfwords) */
+	int col0 = x >> 6;
+	int col1 = (x + w - 1) >> 6;
+	int row0 = y >> 8;
+	int row1 = (y + h - 1) >> 8;
+	if (col1 > 15)
+	{
+		col1 = 15;
+	}
+	if (row1 > 1)
+	{
+		row1 = 1;
+	}
+
+	for (int ty = row0; ty <= row1; ty++)
+	{
+		for (int tx = col0; tx <= col1; tx++)
+		{
+			s_tpageGen[ty * 16 + tx] = s_vramGenCounter;
+		}
+	}
+}
+
+internal u64 PS2Renderer_GetGSAlphaReg(BlendMode mode)
+{
+	/* GS ALPHA formula: ((A - B) * C) >> 7 + D
+	 * 0 = Cs (source), 1 = Cd (dest), 2 = 0 (zero)
+	 * C: 0 = As, 1 = Ad, 2 = FIX
+	 */
+	switch (mode)
+	{
+	case BM_AVERAGE:
+		/* 0.5*Cs + 0.5*Cd = (Cs - Cd) * 0.5 + Cd */
+		return GS_SETREG_ALPHA(0, 1, 2, 1, 0x40);
+	case BM_ADD:
+		/* Cs + Cd = (Cs - 0) * 1.0 + Cd */
+		return GS_SETREG_ALPHA(0, 2, 2, 1, 0x80);
+	case BM_SUBTRACT:
+		/* Cd - Cs = (Cd - Cs) * 1.0 + 0 */
+		return GS_SETREG_ALPHA(1, 0, 2, 2, 0x80);
+	case BM_ADD_QUATER_SOURCE:
+		/* 0.25*Cs + Cd = (Cs - 0) * 0.25 + Cd */
+		return GS_SETREG_ALPHA(0, 2, 2, 1, 0x20);
+	case BM_NONE:
+	default:
+		return GS_SETREG_ALPHA(0, 1, 0, 1, 0x80);
+	}
+}
+
+internal void PS2Renderer_SetScissor(int x0, int x1, int y0, int y1)
+{
+	if (s_gs == NULL)
+	{
+		return;
+	}
+
+	u64 *p_data = (u64 *)gsKit_heap_alloc(s_gs, 1, 16, GSKIT_GIF_PRIM_AD);
+	if (p_data != NULL)
+	{
+		*p_data++ = GS_SETREG_SCISSOR(x0, x1, y0, y1);
+		*p_data++ = GS_SCISSOR_1;
+	}
+}
+
+internal void PS2Renderer_ApplyAlphaAndTest(int enableBlend, int enableAlphaCutout)
+{
+	if (s_gs == NULL)
+	{
+		return;
+	}
+
+	s_gs->PrimAlpha = PS2Renderer_GetGSAlphaReg(enableBlend ? s_blendMode : BM_NONE);
+	s_gs->PrimAlphaEnable = enableBlend ? GS_SETTING_ON : GS_SETTING_OFF;
+
+	/* Configure GS TEST_1 register: alpha cutout (discard alpha == 0) when textured */
+	{
+		u64 *p_data = (u64 *)gsKit_heap_alloc(s_gs, 1, 16, GSKIT_GIF_PRIM_AD);
+		if (p_data != NULL)
+		{
+			u64 testReg = GS_SETREG_TEST(
+			    enableAlphaCutout ? 1 : 0, /* ATE: alpha test enable */
+			    enableAlphaCutout ? 4 : 1, /* ATST: 4 = GREATER, 1 = ALWAYS */
+			    0x00,                      /* AREF: 0 */
+			    0,                         /* AFAIL: KEEP */
+			    0,                         /* DATE */
+			    0,                         /* DATM */
+			    0,                         /* ZTE: off (OT sorted) */
+			    1                          /* ZTST: ALWAYS */
+			);
+			*p_data++ = testReg;
+			*p_data++ = GS_TEST_1;
+		}
+	}
+}
+
+/* Upload a PS1 TPage (64x256 16-bit halfwords) into a cached GS eDRAM slot */
+internal PS2TPageSlot *PS2Renderer_GetOrUploadTPage(s16 page, TexFormat fmt)
+{
+	int p = page & 31;
+	u32 curGen = s_tpageGen[p];
+	int bestIdx = 0;
+	u32 oldestTick = 0xffffffffu;
+
+	for (int i = 0; i < PS2_TPAGE_CACHE_SLOTS; i++)
+	{
+		if (s_tpageCache[i].valid && (s_tpageCache[i].page == p) && (s_tpageCache[i].texFormat == (u8)fmt))
+		{
+			s_tpageCache[i].lastUsed = ++s_lruTick;
+			if (s_tpageCache[i].gen == curGen)
+			{
+				return &s_tpageCache[i];
+			}
+			bestIdx = i;
+			goto upload;
+		}
+		if (!s_tpageCache[i].valid)
+		{
+			bestIdx = i;
+			oldestTick = 0;
+		}
+		else if (s_tpageCache[i].lastUsed < oldestTick)
+		{
+			oldestTick = s_tpageCache[i].lastUsed;
+			bestIdx = i;
+		}
+	}
+
+upload:
+	{
+		PS2TPageSlot *slot = &s_tpageCache[bestIdx];
+		int vramX = (p & 15) * 64;
+		int vramY = ((p >> 4) & 1) * 256;
+
+		/* Copy 64x256 halfwords from 1024-wide PS1 VRAM mirror into contiguous 32 KiB staging */
+		for (int row = 0; row < 256; row++)
+		{
+			const u16 *srcRow = &s_ps1Vram[(vramY + row) * VRAM_WIDTH + vramX];
+			memcpy(s_tpageStaging + row * 128, srcRow, 128);
+		}
+		FlushCache(0);
+
+		int texW, texH, psm, tbw;
+		if (fmt == TF_4_BIT)
+		{
+			/* 64 halfwords = 128 bytes = 256 4-bit pixels per row; PS1 nibble order matches GS_PSM_T4 */
+			texW = 256;
+			texH = 256;
+			psm = GS_PSM_T4;
+			tbw = 4; /* 256 / 64 */
+		}
+		else if (fmt == TF_8_BIT)
+		{
+			/* 64 halfwords = 128 bytes = 128 8-bit pixels per row; matches GS_PSM_T8 */
+			texW = 128;
+			texH = 256;
+			psm = GS_PSM_T8;
+			tbw = 2; /* 128 / 64 */
+		}
+		else
+		{
+			/* 16-bit direct RGB5551 */
+			texW = 64;
+			texH = 256;
+			psm = GS_PSM_CT16;
+			tbw = 1; /* 64 / 64 */
+		}
+
+		gsKit_texture_send((u32 *)s_tpageStaging, texW, texH, slot->vramAddr, psm, tbw, GS_CLUT_NONE);
+
+		slot->page = (s16)p;
+		slot->texFormat = (u8)fmt;
+		slot->valid = 1;
+		slot->gen = curGen;
+		slot->lastUsed = ++s_lruTick;
+		return slot;
+	}
+}
+
+/* Upload a PS1 CLUT (16 or 256 entries) as GS_PSM_CT32 into a cached GS eDRAM slot */
+internal PS2ClutSlot *PS2Renderer_GetOrUploadClut(s16 clut, TexFormat fmt, int semiPass)
+{
+	int clutX = (clut & 0x3f) << 4;
+	int clutY = (clut >> 6) & 0x1ff;
+	u32 curGen = s_clutRowGen[clutY];
+	int bestIdx = 0;
+	u32 oldestTick = 0xffffffffu;
+
+	for (int i = 0; i < PS2_CLUT_CACHE_SLOTS; i++)
+	{
+		if ((s_clutCache[i].clut == clut) && (s_clutCache[i].texFormat == (u8)fmt) && (s_clutCache[i].semiPass == (u8)semiPass))
+		{
+			s_clutCache[i].lastUsed = ++s_lruTick;
+			if (s_clutCache[i].gen == curGen)
+			{
+				return &s_clutCache[i];
+			}
+			bestIdx = i;
+			goto upload;
+		}
+		if (s_clutCache[i].clut < 0)
+		{
+			bestIdx = i;
+			oldestTick = 0;
+		}
+		else if (s_clutCache[i].lastUsed < oldestTick)
+		{
+			oldestTick = s_clutCache[i].lastUsed;
+			bestIdx = i;
+		}
+	}
+
+upload:
+	{
+		PS2ClutSlot *slot = &s_clutCache[bestIdx];
+		const u16 *src = &s_ps1Vram[clutY * VRAM_WIDTH + clutX];
+
+		if (fmt == TF_4_BIT)
+		{
+			for (int i = 0; i < 16; i++)
+			{
+				u16 c = (clutX + i < VRAM_WIDTH) ? src[i] : 0;
+				s_clutStaging[i] = PS2Renderer_PSX15ToGS32(c, semiPass);
+			}
+			FlushCache(0);
+			/* 8x2 CT32 block for 16-entry CLUT */
+			gsKit_texture_send(s_clutStaging, 8, 2, slot->vramAddr, GS_PSM_CT32, 1, GS_CLUT_PALLETE);
+		}
+		else
+		{
+			/* 256-entry CLUT with GS CSM1 swizzle: swap [8..15] <-> [16..23] in each 32-entry block */
+			for (int i = 0; i < 256; i++)
+			{
+				int dstIdx = i;
+				int blk = i & 31;
+				if ((blk >= 8) && (blk < 16))
+				{
+					dstIdx = i + 8;
+				}
+				else if ((blk >= 16) && (blk < 24))
+				{
+					dstIdx = i - 8;
+				}
+				u16 c = (clutX + i < VRAM_WIDTH) ? src[i] : 0;
+				s_clutStaging[dstIdx] = PS2Renderer_PSX15ToGS32(c, semiPass);
+			}
+			FlushCache(0);
+			/* 16x16 CT32 block for 256-entry CLUT */
+			gsKit_texture_send(s_clutStaging, 16, 16, slot->vramAddr, GS_PSM_CT32, 1, GS_CLUT_PALLETE);
+		}
+
+		slot->clut = clut;
+		slot->texFormat = (u8)fmt;
+		slot->semiPass = (u8)semiPass;
+		slot->gen = curGen;
+		slot->lastUsed = ++s_lruTick;
+		return slot;
+	}
+}
+
+int NativeRenderer_InitialiseRender(char *windowName, int width, int height, int fullscreen)
+{
+	(void)windowName;
+	(void)width;
+	(void)height;
+	(void)fullscreen;
+
+	if (s_rendererInit)
+	{
+		return 1;
+	}
+
+	dmaKit_init(D_CTRL_RELE_OFF, D_CTRL_MFD_OFF, D_CTRL_STS_UNSPEC, D_CTRL_STD_OFF, D_CTRL_RCYC_8, 1 << DMA_CHANNEL_GIF);
+	dmaKit_chan_init(DMA_CHANNEL_GIF);
+
+	s_gs = gsKit_init_global();
+	if (s_gs == NULL)
+	{
+		Platform_LogError("[CTR PS2] gsKit_init_global failed\n");
+		return 0;
+	}
+
+#if defined(CTR_PS2_480P)
+	s_gs->Mode = GS_MODE_DTV_480P;
+	s_gs->Interlace = GS_NONINTERLACED;
+	s_gs->Field = GS_FRAME;
+#else
+	s_gs->Mode = GS_MODE_NTSC;
+	s_gs->Interlace = GS_INTERLACED;
+	s_gs->Field = GS_FIELD;
+#endif
+	s_gs->Width = PS2_SCREEN_WIDTH;
+	s_gs->Height = PS2_SCREEN_HEIGHT;
+	s_gs->PSM = GS_PSM_CT16;
+	s_gs->PSMZ = GS_PSMZ_16;
+	s_gs->ZBuffering = GS_SETTING_OFF;
+	s_gs->DoubleBuffering = GS_SETTING_ON;
+	s_gs->PrimAlphaEnable = GS_SETTING_ON;
+	s_gs->Dithering = GS_SETTING_OFF;
+
+	gsKit_init_screen(s_gs);
+	gsKit_mode_switch(s_gs, GS_ONESHOT);
+	gsKit_clear(s_gs, GS_SETREG_RGBAQ(0x00, 0x00, 0x00, 0x80, 0x00));
+
+	/* Pre-allocate GS eDRAM slots for TPage cache (24 x 32 KiB = 768 KiB) */
+	for (int i = 0; i < PS2_TPAGE_CACHE_SLOTS; i++)
+	{
+		s_tpageCache[i].vramAddr = gsKit_vram_alloc(s_gs, gsKit_texture_size(256, 256, GS_PSM_T4), GSKIT_ALLOC_USERBUFFER);
+		s_tpageCache[i].page = -1;
+		s_tpageCache[i].valid = 0;
+		s_tpageCache[i].gen = 0;
+		s_tpageCache[i].lastUsed = 0;
+	}
+
+	/* Pre-allocate GS eDRAM slots for CLUT cache (64 x 1 KiB = 64 KiB) */
+	for (int i = 0; i < PS2_CLUT_CACHE_SLOTS; i++)
+	{
+		s_clutCache[i].vramAddr = gsKit_vram_alloc(s_gs, gsKit_texture_size(16, 16, GS_PSM_CT32), GSKIT_ALLOC_USERBUFFER);
+		s_clutCache[i].clut = -1;
+		s_clutCache[i].gen = 0;
+		s_clutCache[i].lastUsed = 0;
+	}
+
+	/* Dedicated eDRAM buffer for PresentVRAMRect (512x256 CT16 = 256 KiB) */
+	s_presentVramAddr = gsKit_vram_alloc(s_gs, gsKit_texture_size(512, 256, GS_PSM_CT16), GSKIT_ALLOC_USERBUFFER);
+
+	g_windowWidth = PS2_SCREEN_WIDTH;
+	g_windowHeight = PS2_SCREEN_HEIGHT;
+	s_rendererInit = 1;
+
+	Platform_Log("[CTR PS2] GS initialized: %dx%d CT16, free eDRAM after caches: ~%u KiB\n",
+	             PS2_SCREEN_WIDTH, PS2_SCREEN_HEIGHT,
+	             (unsigned)((4 * 1024 * 1024 - s_gs->CurrentPointer) / 1024));
+	return 1;
+}
+
+int NativeRenderer_InitialisePSX(void)
+{
+	memset(s_ps1Vram, 0, sizeof(s_ps1Vram));
+	s_vramGenCounter = 1;
+	for (int i = 0; i < PS2_TPAGE_COUNT; i++)
+	{
+		s_tpageGen[i] = s_vramGenCounter;
+	}
+	for (int i = 0; i < VRAM_HEIGHT; i++)
+	{
+		s_clutRowGen[i] = s_vramGenCounter;
+	}
+	return 1;
+}
+
+void NativeRenderer_Shutdown(void)
+{
+	if (!s_rendererInit)
+	{
+		return;
+	}
+
+	if (s_gs != NULL)
+	{
+		gsKit_deinit_global(s_gs);
+		s_gs = NULL;
+	}
+
+	s_rendererInit = 0;
+}
+
+void NativeRenderer_ResetDevice(void)
+{
+}
+
+void NativeRenderer_BeginScene(void)
+{
+	if (s_gs == NULL)
+	{
+		return;
+	}
+
+	PS2Renderer_SetScissor(0, PS2_SCREEN_WIDTH - 1, 0, PS2_SCREEN_HEIGHT - 1);
+}
+
+void NativeRenderer_EndScene(void)
+{
+}
+
+void NativeRenderer_EndGpuFrame(void)
+{
+	if (s_gs == NULL)
+	{
+		return;
+	}
+
+	gsKit_queue_exec(s_gs);
+}
+
+void NativeRenderer_FinishGpuMeasurements(void)
+{
+}
+
+void NativeRenderer_UpdateSwapIntervalState(int swapInterval)
+{
+	(void)swapInterval;
+}
+
+void NativeRenderer_SwapWindow(void)
+{
+	if (s_gs == NULL)
+	{
+		return;
+	}
+
+	gsKit_sync_flip(s_gs);
+}
+
+void NativeRenderer_StoreFrameBuffer(int x, int y, int w, int h)
+{
+	/* TODO(ps2-phase2): Readback or mirror framebuffer for ElimBG pause capture / heat warp */
+	(void)x;
+	(void)y;
+	(void)w;
+	(void)h;
+}
+
+void NativeRenderer_PresentVRAMRect(int displayX, int displayY, int displayW, int displayH)
+{
+	GSTEXTURE tex;
+
+	if ((s_gs == NULL) || (displayW <= 0) || (displayH <= 0))
+	{
+		return;
+	}
+
+	int copyW = (displayW > 512) ? 512 : displayW;
+	int copyH = (displayH > 256) ? 256 : displayH;
+	if (displayX < 0)
+	{
+		displayX = 0;
+	}
+	if (displayY < 0)
+	{
+		displayY = 0;
+	}
+	if (displayX + copyW > VRAM_WIDTH)
+	{
+		copyW = VRAM_WIDTH - displayX;
+	}
+	if (displayY + copyH > VRAM_HEIGHT)
+	{
+		copyH = VRAM_HEIGHT - displayY;
+	}
+	if ((copyW <= 0) || (copyH <= 0))
+	{
+		return;
+	}
+
+	for (int row = 0; row < copyH; row++)
+	{
+		memcpy(&s_presentStaging[row * 512], &s_ps1Vram[(displayY + row) * VRAM_WIDTH + displayX], (size_t)copyW * sizeof(u16));
+	}
+	FlushCache(0);
+
+	memset(&tex, 0, sizeof(tex));
+	tex.Width = 512;
+	tex.Height = 256;
+	tex.PSM = GS_PSM_CT16;
+	tex.Vram = s_presentVramAddr;
+	tex.Mem = (u32 *)s_presentStaging;
+	tex.Filter = GS_FILTER_LINEAR;
+
+	gsKit_texture_send(tex.Mem, tex.Width, tex.Height, tex.Vram, tex.PSM, 8, GS_CLUT_NONE);
+
+	PS2Renderer_SetScissor(0, PS2_SCREEN_WIDTH - 1, 0, PS2_SCREEN_HEIGHT - 1);
+	PS2Renderer_ApplyAlphaAndTest(0, 0);
+
+	gsKit_prim_sprite_texture(
+	    s_gs, &tex,
+	    0.0f, 0.0f,
+	    0.0f, 0.0f,
+	    (float)PS2_SCREEN_WIDTH, (float)PS2_SCREEN_HEIGHT,
+	    (float)copyW, (float)copyH,
+	    0,
+	    GS_SETREG_RGBAQ(0x80, 0x80, 0x80, 0x80, 0x00));
+}
+
+void NativeRenderer_PresentVRAMDisplay(void)
+{
+	NativeRenderer_PresentVRAMRect(activeDispEnv.disp.x, activeDispEnv.disp.y, activeDispEnv.disp.w, activeDispEnv.disp.h);
+}
+
+void NativeRenderer_SaveVRAM(const char *outputFileName, int x, int y, int width, int height, int readFromFramebuffer)
+{
+	(void)outputFileName;
+	(void)x;
+	(void)y;
+	(void)width;
+	(void)height;
+	(void)readFromFramebuffer;
+}
+
+void NativeRenderer_Clear(int x, int y, int w, int h, u8 r, u8 g, u8 b)
+{
+	if ((s_gs == NULL) || (w <= 0) || (h <= 0))
+	{
+		return;
+	}
+
+	int displayX = activeDispEnv.disp.x;
+	int displayY = activeDispEnv.disp.y;
+	int displayW = activeDispEnv.disp.w > 0 ? activeDispEnv.disp.w : 512;
+	int displayH = activeDispEnv.disp.h > 0 ? activeDispEnv.disp.h : 216;
+
+	float sx = (float)PS2_SCREEN_WIDTH / (float)displayW;
+	float sy = (float)PS2_SCREEN_HEIGHT / (float)displayH;
+
+	float x0 = (float)(x - displayX) * sx;
+	float y0 = (float)(y - displayY) * sy;
+	float x1 = (float)(x + w - displayX) * sx;
+	float y1 = (float)(y + h - displayY) * sy;
+
+	if (x0 < 0.0f) x0 = 0.0f;
+	if (y0 < 0.0f) y0 = 0.0f;
+	if (x1 > (float)PS2_SCREEN_WIDTH) x1 = (float)PS2_SCREEN_WIDTH;
+	if (y1 > (float)PS2_SCREEN_HEIGHT) y1 = (float)PS2_SCREEN_HEIGHT;
+	if ((x1 <= x0) || (y1 <= y0))
+	{
+		return;
+	}
+
+	PS2Renderer_ApplyAlphaAndTest(0, 0);
+	gsKit_prim_sprite(s_gs, x0, y0, x1, y1, 0, GS_SETREG_RGBAQ(r, g, b, 0x80, 0x00));
+}
+
+void NativeRenderer_ClearVRAM(int x, int y, int w, int h, u8 r, u8 g, u8 b)
+{
+	if ((w <= 0) || (h <= 0))
+	{
+		return;
+	}
+	if (x < 0) { w += x; x = 0; }
+	if (y < 0) { h += y; y = 0; }
+	if (x + w > VRAM_WIDTH) w = VRAM_WIDTH - x;
+	if (y + h > VRAM_HEIGHT) h = VRAM_HEIGHT - y;
+	if ((w <= 0) || (h <= 0))
+	{
+		return;
+	}
+
+	u16 color = PS2Renderer_PackRGB24ToPSX15(r, g, b);
+	for (int row = 0; row < h; row++)
+	{
+		u16 *dst = &s_ps1Vram[(y + row) * VRAM_WIDTH + x];
+		for (int col = 0; col < w; col++)
+		{
+			dst[col] = color;
+		}
+	}
+
+	PS2Renderer_MarkVRAMDirty(x, y, w, h);
+}
+
+void NativeRenderer_CopyVRAM(u16 *src, int x, int y, int w, int h, int dstX, int dstY)
+{
+	if ((w <= 0) || (h <= 0))
+	{
+		return;
+	}
+
+	if (src == NULL)
+	{
+		/* PS1 MoveImage: VRAM-to-VRAM copy from (x, y) to (dstX, dstY).
+		 * Copy rows top-down or bottom-up depending on vertical overlap. */
+		int rowStart = (dstY > y) ? (h - 1) : 0;
+		int rowEnd = (dstY > y) ? -1 : h;
+		int rowStep = (dstY > y) ? -1 : 1;
+
+		for (int row = rowStart; row != rowEnd; row += rowStep)
+		{
+			int sy = y + row;
+			int dy = dstY + row;
+			if ((sy < 0) || (sy >= VRAM_HEIGHT) || (dy < 0) || (dy >= VRAM_HEIGHT))
+			{
+				continue;
+			}
+			int copyW = w;
+			int sx = x;
+			int dx = dstX;
+			if (sx < 0) { copyW += sx; dx -= sx; sx = 0; }
+			if (dx < 0) { copyW += dx; sx -= dx; dx = 0; }
+			if (sx + copyW > VRAM_WIDTH) copyW = VRAM_WIDTH - sx;
+			if (dx + copyW > VRAM_WIDTH) copyW = VRAM_WIDTH - dx;
+			if (copyW > 0)
+			{
+				memmove(&s_ps1Vram[dy * VRAM_WIDTH + dx], &s_ps1Vram[sy * VRAM_WIDTH + sx], (size_t)copyW * sizeof(u16));
+			}
+		}
+
+		PS2Renderer_MarkVRAMDirty(dstX, dstY, w, h);
+		return;
+	}
+
+	for (int row = 0; row < h; row++)
+	{
+		int dy = dstY + row;
+		if ((dy < 0) || (dy >= VRAM_HEIGHT))
+		{
+			continue;
+		}
+		int copyW = w;
+		int dx = dstX;
+		int sx = x;
+		if (dx < 0)
+		{
+			sx -= dx;
+			copyW += dx;
+			dx = 0;
+		}
+		if (dx + copyW > VRAM_WIDTH)
+		{
+			copyW = VRAM_WIDTH - dx;
+		}
+		if (copyW > 0)
+		{
+			memcpy(&s_ps1Vram[dy * VRAM_WIDTH + dx], &src[(y + row) * w + sx], (size_t)copyW * sizeof(u16));
+		}
+	}
+
+	PS2Renderer_MarkVRAMDirty(dstX, dstY, w, h);
+}
+
+void NativeRenderer_ReadVRAM(u16 *dst, int x, int y, int dstW, int dstH)
+{
+	if ((dst == NULL) || (dstW <= 0) || (dstH <= 0))
+	{
+		return;
+	}
+
+	for (int row = 0; row < dstH; row++)
+	{
+		int sy = y + row;
+		if ((sy < 0) || (sy >= VRAM_HEIGHT))
+		{
+			memset(&dst[row * dstW], 0, (size_t)dstW * sizeof(u16));
+			continue;
+		}
+		for (int col = 0; col < dstW; col++)
+		{
+			int sx = x + col;
+			dst[row * dstW + col] = ((sx >= 0) && (sx < VRAM_WIDTH)) ? s_ps1Vram[sy * VRAM_WIDTH + sx] : 0;
+		}
+	}
+}
+
+void NativeRenderer_UpdateVRAM(void)
+{
+	/* Lazy per-TPage/CLUT uploads happen on demand during DrawTriangles */
+}
+
+int NativeRenderer_GetVRAMStateSize(void)
+{
+	return (int)sizeof(s_ps1Vram);
+}
+
+int NativeRenderer_CaptureVRAMState(void *dst, int dstSize)
+{
+	if ((dst == NULL) || (dstSize < (int)sizeof(s_ps1Vram)))
+	{
+		return 0;
+	}
+
+	memcpy(dst, s_ps1Vram, sizeof(s_ps1Vram));
+	return 1;
+}
+
+int NativeRenderer_RestoreVRAMState(const void *src, int srcSize)
+{
+	if ((src == NULL) || (srcSize < (int)sizeof(s_ps1Vram)))
+	{
+		return 0;
+	}
+
+	memcpy(s_ps1Vram, src, sizeof(s_ps1Vram));
+	PS2Renderer_MarkVRAMDirty(0, 0, VRAM_WIDTH, VRAM_HEIGHT);
+	return 1;
+}
+
+TextureID NativeRenderer_GetVRAMTexture(void)
+{
+	return PS2_VRAM_TEXTURE_ID;
+}
+
+TextureID NativeRenderer_GetWhiteTexture(void)
+{
+	return PS2_WHITE_TEXTURE_ID;
+}
+
+void NativeRenderer_SetBlendMode(BlendMode blendMode)
+{
+	s_blendMode = blendMode;
+}
+
+void NativeRenderer_SetStencilMode(int drawPrim)
+{
+	(void)drawPrim;
+}
+
+void NativeRenderer_SetOffscreenState(const RECT16 *offscreenRect, int enable)
+{
+	(void)offscreenRect;
+	s_offscreen = enable ? 1 : 0;
+}
+
+void NativeRenderer_SetProjection(const RECT16 *drawRect, const DISPENV *displayEnv, int offscreen)
+{
+	if (offscreen && (drawRect != NULL))
+	{
+		s_projW = drawRect->w > 0 ? drawRect->w : 1;
+		s_projH = drawRect->h > 0 ? drawRect->h : 1;
+	}
+	else if (displayEnv != NULL)
+	{
+		s_projW = displayEnv->disp.w > 0 ? displayEnv->disp.w : 512;
+		s_projH = displayEnv->disp.h > 0 ? displayEnv->disp.h : 216;
+	}
+
+	s_scaleX = (float)PS2_SCREEN_WIDTH / (float)s_projW;
+	s_scaleY = (float)PS2_SCREEN_HEIGHT / (float)s_projH;
+}
+
+void NativeRenderer_SetupClipMode(const RECT16 *clipRect, const DISPENV *displayEnv, int enable)
+{
+	if (s_gs == NULL)
+	{
+		return;
+	}
+
+	if (!enable || (clipRect == NULL) || (displayEnv == NULL) || (displayEnv->disp.w <= 0) || (displayEnv->disp.h <= 0))
+	{
+		PS2Renderer_SetScissor(0, PS2_SCREEN_WIDTH - 1, 0, PS2_SCREEN_HEIGHT - 1);
+		return;
+	}
+
+	if ((clipRect->w <= 0) || (clipRect->h <= 0))
+	{
+		PS2Renderer_SetScissor(0, 0, 0, 0);
+		return;
+	}
+
+	float sx = (float)PS2_SCREEN_WIDTH / (float)displayEnv->disp.w;
+	float sy = (float)PS2_SCREEN_HEIGHT / (float)displayEnv->disp.h;
+
+	int x0 = (int)((float)(clipRect->x - displayEnv->disp.x) * sx);
+	int y0 = (int)((float)(clipRect->y - displayEnv->disp.y) * sy);
+	int x1 = (int)((float)(clipRect->x + clipRect->w - displayEnv->disp.x) * sx) - 1;
+	int y1 = (int)((float)(clipRect->y + clipRect->h - displayEnv->disp.y) * sy) - 1;
+
+	if (x0 < 0) x0 = 0;
+	if (y0 < 0) y0 = 0;
+	if (x1 >= PS2_SCREEN_WIDTH) x1 = PS2_SCREEN_WIDTH - 1;
+	if (y1 >= PS2_SCREEN_HEIGHT) y1 = PS2_SCREEN_HEIGHT - 1;
+	if (x1 < x0) x1 = x0;
+	if (y1 < y0) y1 = y0;
+
+	PS2Renderer_SetScissor(x0, x1, y0, y1);
+}
+
+void NativeRenderer_SetTexture(TextureID texture, TexFormat texFormat)
+{
+	s_boundTexture = g_dbg_texturelessMode ? PS2_WHITE_TEXTURE_ID : texture;
+	s_boundTexFormat = texFormat;
+	s_semiTransPass = 0;
+}
+
+void NativeRenderer_SetOverrideTextureSize(int width, int height)
+{
+	(void)width;
+	(void)height;
+}
+
+void NativeRenderer_SetPSXTextureSemiTransPass(int pass)
+{
+	s_semiTransPass = pass;
+}
+
+void NativeRenderer_SetPSXTextureOutputSTP(int enabled)
+{
+	(void)enabled;
+}
+
+void NativeRenderer_SetPSXDrawMaskSet(int maskSet)
+{
+	(void)maskSet;
+}
+
+void NativeRenderer_UpdateVertexBuffer(const GrVertex *vertices, int count)
+{
+	s_vertexPtr = vertices;
+	s_vertexCount = count;
+}
+
+void NativeRenderer_DrawTriangles(int startVertex, int triangles)
+{
+	if ((s_gs == NULL) || (s_vertexPtr == NULL) || (triangles <= 0) || s_offscreen)
+	{
+		return;
+	}
+
+	if ((startVertex < 0) || (startVertex + triangles * 3 > s_vertexCount))
+	{
+		return;
+	}
+
+	const int textured = (s_boundTexture == PS2_VRAM_TEXTURE_ID);
+	const int enableBlend = (s_blendMode != BM_NONE);
+
+	PS2Renderer_ApplyAlphaAndTest(enableBlend, textured);
+
+	if (!textured)
+	{
+		for (int t = 0; t < triangles; t++)
+		{
+			const GrVertex *v0 = &s_vertexPtr[startVertex + t * 3 + 0];
+			const GrVertex *v1 = &s_vertexPtr[startVertex + t * 3 + 1];
+			const GrVertex *v2 = &s_vertexPtr[startVertex + t * 3 + 2];
+
+			float x0 = (float)v0->x * s_scaleX;
+			float y0 = (float)v0->y * s_scaleY;
+			float x1 = (float)v1->x * s_scaleX;
+			float y1 = (float)v1->y * s_scaleY;
+			float x2 = (float)v2->x * s_scaleX;
+			float y2 = (float)v2->y * s_scaleY;
+
+			u64 c0 = GS_SETREG_RGBAQ(v0->r, v0->g, v0->b, 0x80, 0x00);
+			u64 c1 = GS_SETREG_RGBAQ(v1->r, v1->g, v1->b, 0x80, 0x00);
+			u64 c2 = GS_SETREG_RGBAQ(v2->r, v2->g, v2->b, 0x80, 0x00);
+
+			gsKit_prim_triangle_gouraud(s_gs, x0, y0, x1, y1, x2, y2, 0, c0, c1, c2);
+		}
+		return;
+	}
+
+	/* Textured triangles: batch by (page, clut) to minimize GS texture/CLUT binds */
+	GSTEXTURE tex;
+	memset(&tex, 0, sizeof(tex));
+	tex.Filter = g_cfg_bilinearFiltering ? GS_FILTER_LINEAR : GS_FILTER_NEAREST;
+
+	s16 lastPage = -1;
+	s16 lastClut = -1;
+
+	for (int t = 0; t < triangles; t++)
+	{
+		const GrVertex *v0 = &s_vertexPtr[startVertex + t * 3 + 0];
+		const GrVertex *v1 = &s_vertexPtr[startVertex + t * 3 + 1];
+		const GrVertex *v2 = &s_vertexPtr[startVertex + t * 3 + 2];
+
+		if ((v0->page != lastPage) || ((s_boundTexFormat != TF_16_BIT) && (v0->clut != lastClut)))
+		{
+			PS2TPageSlot *tpSlot = PS2Renderer_GetOrUploadTPage(v0->page, s_boundTexFormat);
+			tex.Vram = tpSlot->vramAddr;
+
+			if (s_boundTexFormat == TF_4_BIT)
+			{
+				PS2ClutSlot *clSlot = PS2Renderer_GetOrUploadClut(v0->clut, TF_4_BIT, s_semiTransPass);
+				tex.Width = 256;
+				tex.Height = 256;
+				tex.PSM = GS_PSM_T4;
+				tex.ClutPSM = GS_PSM_CT32;
+				tex.VramClut = clSlot->vramAddr;
+			}
+			else if (s_boundTexFormat == TF_8_BIT)
+			{
+				PS2ClutSlot *clSlot = PS2Renderer_GetOrUploadClut(v0->clut, TF_8_BIT, s_semiTransPass);
+				tex.Width = 128;
+				tex.Height = 256;
+				tex.PSM = GS_PSM_T8;
+				tex.ClutPSM = GS_PSM_CT32;
+				tex.VramClut = clSlot->vramAddr;
+			}
+			else
+			{
+				tex.Width = 64;
+				tex.Height = 256;
+				tex.PSM = GS_PSM_CT16;
+				tex.VramClut = 0;
+			}
+
+			lastPage = v0->page;
+			lastClut = v0->clut;
+		}
+
+		float x0 = (float)v0->x * s_scaleX;
+		float y0 = (float)v0->y * s_scaleY;
+		float x1 = (float)v1->x * s_scaleX;
+		float y1 = (float)v1->y * s_scaleY;
+		float x2 = (float)v2->x * s_scaleX;
+		float y2 = (float)v2->y * s_scaleY;
+
+		float u0 = (float)v0->u + (float)v0->tcx * 0.5f;
+		float w0 = (float)v0->v + (float)v0->tcy * 0.5f;
+		float u1 = (float)v1->u + (float)v1->tcx * 0.5f;
+		float w1 = (float)v1->v + (float)v1->tcy * 0.5f;
+		float u2 = (float)v2->u + (float)v2->tcx * 0.5f;
+		float w2 = (float)v2->v + (float)v2->tcy * 0.5f;
+
+		/* GS TFX_MODULATE natively treats 0x80 as 1.0x and 0xFF as ~2.0x, matching PS1! */
+		u64 c0 = GS_SETREG_RGBAQ(v0->r, v0->g, v0->b, 0x80, 0x00);
+		u64 c1 = GS_SETREG_RGBAQ(v1->r, v1->g, v1->b, 0x80, 0x00);
+		u64 c2 = GS_SETREG_RGBAQ(v2->r, v2->g, v2->b, 0x80, 0x00);
+
+		gsKit_prim_triangle_goraud_texture(
+		    s_gs, &tex,
+		    x0, y0, u0, w0,
+		    x1, y1, u1, w1,
+		    x2, y2, u2, w2,
+		    0,
+		    c0, c1, c2);
+	}
+}
+
+void NativeRenderer_PushDebugLabel(const char *label)
+{
+	(void)label;
+}
+
+void NativeRenderer_PopDebugLabel(void)
+{
+}
