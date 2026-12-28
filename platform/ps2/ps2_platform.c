@@ -46,16 +46,23 @@ global_variable int s_swapConsumedVSync = 0;
 
 /* EE hardware cycle profiler (294.912 MHz CP0 Count) */
 extern u32 g_ps2StatTris;
+extern u32 g_ps2StatSplits;
 extern u32 g_ps2StatTPageUploads;
 extern u32 g_ps2StatClutUploads;
+extern u64 g_ps2ProfTexUpTicks;
+u64 g_ps2ProfParseTicks = 0;
 global_variable u32 s_profLastFrameTick = 0;
 global_variable u32 s_profSceneStartTick = 0;
 global_variable u32 s_profFrameCount = 0;
 global_variable u64 s_profAccumFrameTicks = 0;
 global_variable u64 s_profAccumSceneTicks = 0;
+global_variable u64 s_profAccumParseTicks = 0;
+global_variable u64 s_profAccumTexUpTicks = 0;
 global_variable u64 s_profAccumAudioTicks = 0;
+global_variable u64 s_profAccumVsyncTicks = 0;
 global_variable u64 s_profAccumSwapTicks = 0;
 global_variable u32 s_profAccumTris = 0;
+global_variable u32 s_profAccumSplits = 0;
 global_variable u32 s_profAccumTpUp = 0;
 global_variable u32 s_profAccumClutUp = 0;
 
@@ -168,7 +175,10 @@ void Platform_EndScene(void)
 		if (s_profLastFrameTick != 0)
 		{
 			s_profAccumFrameTicks += (u32)(tAfterSwap - s_profLastFrameTick);
+			s_profAccumParseTicks += g_ps2ProfParseTicks;
+			s_profAccumTexUpTicks += g_ps2ProfTexUpTicks;
 			s_profAccumTris += g_ps2StatTris;
+			s_profAccumSplits += g_ps2StatSplits;
 			s_profAccumTpUp += g_ps2StatTPageUploads;
 			s_profAccumClutUp += g_ps2StatClutUploads;
 			s_profFrameCount++;
@@ -176,12 +186,18 @@ void Platform_EndScene(void)
 			if (s_profFrameCount >= 30)
 			{
 				const float ticksPerMs = 294912.0f;
-				float avgFrameMs = (float)s_profAccumFrameTicks / (ticksPerMs * (float)s_profFrameCount);
-				float avgSceneMs = (float)s_profAccumSceneTicks / (ticksPerMs * (float)s_profFrameCount);
-				float avgAudioMs = (float)s_profAccumAudioTicks / (ticksPerMs * (float)s_profFrameCount);
-				float avgSwapMs = (float)s_profAccumSwapTicks / (ticksPerMs * (float)s_profFrameCount);
+				const float denom = ticksPerMs * (float)s_profFrameCount;
+				float avgFrameMs = (float)s_profAccumFrameTicks / denom;
+				float avgSceneMs = (float)s_profAccumSceneTicks / denom;
+				float avgParseMs = (float)s_profAccumParseTicks / denom;
+				float avgTexUpMs = (float)s_profAccumTexUpTicks / denom;
+				float avgGsMs = avgSceneMs - avgParseMs - avgTexUpMs;
+				if (avgGsMs < 0.0f) avgGsMs = 0.0f;
+				float avgAudioMs = (float)s_profAccumAudioTicks / denom;
+				float avgVsyncMs = (float)s_profAccumVsyncTicks / denom;
+				float avgSwapMs = (float)s_profAccumSwapTicks / denom;
 				float fps = (avgFrameMs > 0.01f) ? (1000.0f / avgFrameMs) : 0.0f;
-				float avgGameMs = avgFrameMs - avgSceneMs - avgAudioMs - avgSwapMs;
+				float avgGameMs = avgFrameMs - avgSceneMs - avgAudioMs - avgVsyncMs - avgSwapMs;
 				if (avgGameMs < 0.0f) avgGameMs = 0.0f;
 				local_persist int s_perfFileOpened = 0;
 				{
@@ -189,9 +205,10 @@ void Platform_EndScene(void)
 					if (pf != NULL)
 					{
 						s_perfFileOpened = 1;
-						fprintf(pf, "[CTR PS2 PERF] fps=%.1f | frame=%.1fms (game=%.1fms draw=%.1fms audio=%.1fms swap=%.1fms) | tris=%u tpUp=%u clutUp=%u\n",
-						        fps, avgFrameMs, avgGameMs, avgSceneMs, avgAudioMs, avgSwapMs,
+						fprintf(pf, "[CTR PS2 PERF] fps=%.1f | frame=%.1fms (game=%.1f parse=%.1f gs=%.1f texUp=%.1f audio=%.1f vsync=%.1f swap=%.1f) | tris=%u splits=%u tpUp=%u clutUp=%u\n",
+						        fps, avgFrameMs, avgGameMs, avgParseMs, avgGsMs, avgTexUpMs, avgAudioMs, avgVsyncMs, avgSwapMs,
 						        (unsigned)(s_profAccumTris / s_profFrameCount),
+						        (unsigned)(s_profAccumSplits / s_profFrameCount),
 						        (unsigned)(s_profAccumTpUp / s_profFrameCount),
 						        (unsigned)(s_profAccumClutUp / s_profFrameCount));
 						fclose(pf);
@@ -200,15 +217,22 @@ void Platform_EndScene(void)
 				s_profFrameCount = 0;
 				s_profAccumFrameTicks = 0;
 				s_profAccumSceneTicks = 0;
+				s_profAccumParseTicks = 0;
+				s_profAccumTexUpTicks = 0;
 				s_profAccumAudioTicks = 0;
+				s_profAccumVsyncTicks = 0;
 				s_profAccumSwapTicks = 0;
 				s_profAccumTris = 0;
+				s_profAccumSplits = 0;
 				s_profAccumTpUp = 0;
 				s_profAccumClutUp = 0;
 			}
 		}
 		s_profLastFrameTick = tAfterSwap;
+		g_ps2ProfParseTicks = 0;
+		g_ps2ProfTexUpTicks = 0;
 		g_ps2StatTris = 0;
+		g_ps2StatSplits = 0;
 		g_ps2StatTPageUploads = 0;
 		g_ps2StatClutUploads = 0;
 	}
@@ -306,7 +330,9 @@ int VSync(int mode)
 		}
 		else
 		{
+			u32 tv0 = cpu_ticks();
 			PS2Renderer_WaitVSync();
+			s_profAccumVsyncTicks += (u32)(cpu_ticks() - tv0);
 		}
 		PS2_EmitVBlank();
 	}
@@ -329,7 +355,9 @@ void Platform_WaitUntilVBlank(int targetVBlank)
 		}
 		else
 		{
+			u32 tv0 = cpu_ticks();
 			PS2Renderer_WaitVSync();
+			s_profAccumVsyncTicks += (u32)(cpu_ticks() - tv0);
 		}
 		PS2_EmitVBlank();
 	}

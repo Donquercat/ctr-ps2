@@ -27,6 +27,7 @@
 #include <dmaKit.h>
 #include <gsInline.h>
 #include <kernel.h>
+#include <timer.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -54,22 +55,24 @@ int g_windowHeight = PS2_SCREEN_HEIGHT;
 
 typedef struct
 {
-	u32 vramAddr; /* GS eDRAM byte address (allocated once at init) */
-	s16 page;     /* 0..31, or -1 if unused */
-	u8 texFormat; /* TexFormat: TF_4_BIT, TF_8_BIT, TF_16_BIT */
+	u32 vramAddr;    /* GS eDRAM byte address (allocated once at init) */
+	s16 page;        /* 0..31, or -1 if unused */
+	u8 texFormat;    /* TexFormat: TF_4_BIT, TF_8_BIT, TF_16_BIT */
 	u8 valid;
-	u32 gen;      /* Snapshot of s_tpageGen[page] when uploaded */
-	u32 lastUsed; /* LRU frame/draw counter */
+	u32 gen;         /* Snapshot of s_tpageGen[page] when uploaded */
+	u32 lastUsed;    /* LRU frame/draw counter */
+	u32 queuedBatch; /* GIF batch ID when last referenced in unflushed queue */
 } PS2TPageSlot;
 
 typedef struct
 {
-	u32 vramAddr; /* GS eDRAM byte address (1 KiB slot, holds 16 or 256 CT32 entries) */
-	s16 clut;     /* PS1 CLUT word, or -1 if unused */
-	u8 texFormat; /* TF_4_BIT or TF_8_BIT */
-	u8 semiPass;  /* 0 = normal, 1 = opaque-only, 2 = STP-only */
-	u32 gen;      /* Snapshot of s_clutRowGen[clutY] */
+	u32 vramAddr;    /* GS eDRAM byte address (256 B or 1 KiB slot) */
+	s16 clut;        /* PS1 CLUT word, or -1 if unused */
+	u8 texFormat;    /* TF_4_BIT or TF_8_BIT */
+	u8 semiPass;     /* 0 = normal, 1 = opaque-only, 2 = STP-only */
+	u32 gen;         /* Snapshot of s_clutZoneGen[clutY] */
 	u32 lastUsed;
+	u32 queuedBatch; /* GIF batch ID when last referenced in unflushed queue */
 } PS2ClutSlot;
 
 static GSGLOBAL *s_gs = NULL;
@@ -97,12 +100,17 @@ static PS2TPageSlot s_tpage16Slot;
 static PS2ClutSlot s_clut4Cache[PS2_CLUT4_CACHE_SLOTS];
 static PS2ClutSlot s_clut8Cache[PS2_CLUT8_CACHE_SLOTS];
 static u32 s_lruTick = 1;
+static u32 s_gifBatchId = 1;
 
 /* Cached GS register state to avoid redundant GIF packets */
 static int s_lastScissorX0 = -1, s_lastScissorX1 = -1, s_lastScissorY0 = -1, s_lastScissorY1 = -1;
 static int s_lastEnableBlend = -1;
 static int s_lastAlphaCutout = -1;
 static BlendMode s_lastBlendMode = (BlendMode)-1;
+static u64 s_lastPrimReg = ~0ULL;
+static u64 s_lastTex0Reg = ~0ULL;
+static u32 s_lastBoundClutAddr = 0xffffffffu;
+static int s_texBaseSetupDone = 0;
 
 /* Active draw state set by native_gpu.c */
 static const GrVertex *s_vertexPtr = NULL;
@@ -116,15 +124,26 @@ static int s_offscreen = 0;
 
 static float s_scaleX = (float)PS2_SCREEN_WIDTH / 512.0f;
 static float s_scaleY = (float)PS2_SCREEN_HEIGHT / 216.0f;
-static float s_scaleX16 = ((float)PS2_SCREEN_WIDTH / 512.0f) * 16.0f;
-static float s_scaleY16 = ((float)PS2_SCREEN_HEIGHT / 216.0f) * 16.0f;
+static s32 s_scaleXFix = (s32)(((s64)PS2_SCREEN_WIDTH << 16) / 512);
+static s32 s_scaleYFix = (s32)(((s64)PS2_SCREEN_HEIGHT << 16) / 216);
 static int s_projW = 512;
 static int s_projH = 216;
 
 /* Per-frame stats for EE profiler */
 u32 g_ps2StatTris = 0;
+u32 g_ps2StatSplits = 0;
 u32 g_ps2StatTPageUploads = 0;
 u32 g_ps2StatClutUploads = 0;
+u64 g_ps2ProfTexUpTicks = 0;
+
+internal inline void PS2Renderer_FlushQueue(void)
+{
+	if (s_gs != NULL)
+	{
+		gsKit_queue_exec(s_gs);
+		s_gifBatchId++;
+	}
+}
 
 static int s_rendererInit = 0;
 
@@ -298,6 +317,9 @@ internal void PS2Renderer_TexFlush(void)
 		return;
 	}
 
+	s_lastTex0Reg = ~0ULL;
+	s_lastBoundClutAddr = 0xffffffffu;
+
 	u64 *p_data = (u64 *)gsKit_heap_alloc(s_gs, 1, 16, GIF_AD);
 	if (p_data != NULL)
 	{
@@ -308,43 +330,71 @@ internal void PS2Renderer_TexFlush(void)
 	}
 }
 
-internal void PS2Renderer_BindPS1Texture(const GSTEXTURE *tex, int tw, int th)
+internal void PS2Renderer_BindPS1TextureFast(u32 vramAddr, u32 tbw, u32 psm, int tw, int th, u32 clutAddr)
 {
 	if (s_gs == NULL)
 	{
 		return;
 	}
 
-	u32 tbp = tex->Vram / 256;
-	u32 cbp = (tex->PSM == GS_PSM_CT16) ? 0u : (tex->VramClut / 256);
-	u32 cpsm = (tex->PSM == GS_PSM_CT16) ? 0u : (u32)tex->ClutPSM;
-	u32 cld = (tex->PSM == GS_PSM_CT16) ? 0u : 1u;
+	const u32 tbp = vramAddr >> 8;
+	const int hasClut = (psm != GS_PSM_CT16);
+	const u32 cbp = hasClut ? (clutAddr >> 8) : 0u;
+	const u32 cpsm = hasClut ? (u32)GS_PSM_CT32 : 0u;
+	const u32 cld = (hasClut && (clutAddr != s_lastBoundClutAddr)) ? 1u : 0u;
 
-	/* Set TEX1_1 (filtering), TEXA (AEM=1 for 16-bit 0x0000 cutout), and TEX0_1 with TCC=1 (RGBA!) */
-	u64 *p_data = (u64 *)gsKit_heap_alloc(s_gs, 3, 3 * 16, GIF_AD);
-	if (p_data != NULL)
+	const u64 tex0 = GS_SETREG_TEX0(
+	    tbp,  /* TBP0 */
+	    tbw,  /* TBW */
+	    psm,  /* PSM */
+	    tw,   /* TW (log2 width) */
+	    th,   /* TH (log2 height) */
+	    1,    /* TCC = 1 (RGBA — honor CLUT/texture alpha!) */
+	    0,    /* TFX = 0 (MODULATE: 0x80 = 1.0x, 0xFF = ~2.0x) */
+	    cbp,  /* CBP */
+	    cpsm, /* CPSM */
+	    0,    /* CSM = 0 (CSM1) */
+	    0,    /* CSA = 0 */
+	    cld   /* CLD = 1 only when CLUT address changed */
+	);
+
+	if ((tex0 == s_lastTex0Reg) && s_texBaseSetupDone)
 	{
-		*p_data++ = GIF_TAG_AD(3);
-		*p_data++ = GIF_AD;
-		*p_data++ = GS_SETREG_TEX1(1, 0, tex->Filter, tex->Filter, 0, 0, 0);
-		*p_data++ = GS_TEX1_1;
-		*p_data++ = GS_SETREG_TEXA(0x80, 1, 0x80);
-		*p_data++ = GS_TEXA;
-		*p_data++ = GS_SETREG_TEX0(
-		    tbp,      /* TBP0 */
-		    tex->TBW, /* TBW */
-		    tex->PSM, /* PSM */
-		    tw,       /* TW (log2 width) */
-		    th,       /* TH (log2 height) */
-		    1,        /* TCC = 1 (RGBA — honor CLUT/texture alpha!) */
-		    0,        /* TFX = 0 (MODULATE: 0x80 = 1.0x, 0xFF = ~2.0x) */
-		    cbp,      /* CBP */
-		    cpsm,     /* CPSM */
-		    0,        /* CSM = 0 (CSM1) */
-		    0,        /* CSA = 0 */
-		    cld       /* CLD = 1 (load CLUT) */
-		);
-		*p_data++ = GS_TEX0_1;
+		return;
+	}
+	s_lastTex0Reg = tex0;
+	if (hasClut)
+	{
+		s_lastBoundClutAddr = clutAddr;
+	}
+
+	if (!s_texBaseSetupDone)
+	{
+		const int flt = g_cfg_bilinearFiltering ? GS_FILTER_LINEAR : GS_FILTER_NEAREST;
+		u64 *p_data = (u64 *)gsKit_heap_alloc(s_gs, 3, 3 * 16, GIF_AD);
+		if (p_data != NULL)
+		{
+			*p_data++ = GIF_TAG_AD(3);
+			*p_data++ = GIF_AD;
+			*p_data++ = GS_SETREG_TEX1(1, 0, flt, flt, 0, 0, 0);
+			*p_data++ = GS_TEX1_1;
+			*p_data++ = GS_SETREG_TEXA(0x80, 1, 0x80);
+			*p_data++ = GS_TEXA;
+			*p_data++ = tex0;
+			*p_data++ = GS_TEX0_1;
+		}
+		s_texBaseSetupDone = 1;
+	}
+	else
+	{
+		u64 *p_data = (u64 *)gsKit_heap_alloc(s_gs, 1, 16, GIF_AD);
+		if (p_data != NULL)
+		{
+			*p_data++ = GIF_TAG_AD(1);
+			*p_data++ = GIF_AD;
+			*p_data++ = tex0;
+			*p_data++ = GS_TEX0_1;
+		}
 	}
 }
 
@@ -355,22 +405,30 @@ internal void PS2Renderer_SetPrimReg(int textured, int enableBlend)
 		return;
 	}
 
+	const u64 primVal = GS_SETREG_PRIM(
+	    GS_PRIM_PRIM_TRIANGLE,
+	    1,                   /* IIP = Gouraud */
+	    textured ? 1 : 0,    /* TME */
+	    0,                   /* FGE = off */
+	    enableBlend ? 1 : 0, /* ABE */
+	    0,                   /* AA1 = off */
+	    textured ? 1 : 0,    /* FST = UV texels */
+	    0,                   /* CTXT = 0 (Context 1) */
+	    0                    /* FIX = 0 */
+	);
+
+	if (primVal == s_lastPrimReg)
+	{
+		return;
+	}
+	s_lastPrimReg = primVal;
+
 	u64 *p_data = (u64 *)gsKit_heap_alloc(s_gs, 1, 16, GIF_AD);
 	if (p_data != NULL)
 	{
 		*p_data++ = GIF_TAG_AD(1);
 		*p_data++ = GIF_AD;
-		*p_data++ = GS_SETREG_PRIM(
-		    GS_PRIM_PRIM_TRIANGLE,
-		    1,                    /* IIP = Gouraud */
-		    textured ? 1 : 0,     /* TME */
-		    0,                    /* FGE = off */
-		    enableBlend ? 1 : 0,  /* ABE */
-		    0,                    /* AA1 = off */
-		    textured ? 1 : 0,     /* FST = UV texels */
-		    0,                    /* CTXT = 0 (Context 1) */
-		    0                     /* FIX = 0 */
-		);
+		*p_data++ = primVal;
 		*p_data++ = GS_PRIM;
 	}
 }
@@ -416,11 +474,13 @@ internal PS2TPageSlot *PS2Renderer_GetOrUploadTPage(s16 page, TexFormat fmt)
 		PS2TPageSlot *slot = &s_tpage4Cache[p];
 		if (slot->valid && (slot->gen == curGen))
 		{
+			slot->queuedBatch = s_gifBatchId;
 			return slot;
 		}
-		if (slot->valid && (s_gs != NULL))
+		u32 tUp0 = cpu_ticks();
+		if (slot->valid && (slot->queuedBatch == s_gifBatchId))
 		{
-			gsKit_queue_exec(s_gs);
+			PS2Renderer_FlushQueue();
 		}
 		int vramX = (p & 15) * 64;
 		int vramY = ((p >> 4) & 1) * 256;
@@ -431,11 +491,13 @@ internal PS2TPageSlot *PS2Renderer_GetOrUploadTPage(s16 page, TexFormat fmt)
 		SyncDCache(s_tpageStaging, s_tpageStaging + PS2_TPAGE_MAX_BYTES);
 		gsKit_texture_send((u32 *)s_tpageStaging, 256, 256, slot->vramAddr, GS_PSM_T4, 4, GS_CLUT_TEXTURE);
 		PS2Renderer_TexFlush();
+		g_ps2ProfTexUpTicks += (u32)(cpu_ticks() - tUp0);
 		g_ps2StatTPageUploads++;
 		slot->page = (s16)p;
 		slot->texFormat = TF_4_BIT;
 		slot->valid = 1;
 		slot->gen = curGen;
+		slot->queuedBatch = s_gifBatchId;
 		return slot;
 	}
 
@@ -451,6 +513,7 @@ internal PS2TPageSlot *PS2Renderer_GetOrUploadTPage(s16 page, TexFormat fmt)
 				s_tpage8Cache[i].lastUsed = ++s_lruTick;
 				if (s_tpage8Cache[i].gen == curGen)
 				{
+					s_tpage8Cache[i].queuedBatch = s_gifBatchId;
 					return &s_tpage8Cache[i];
 				}
 				bestIdx = i;
@@ -470,9 +533,10 @@ internal PS2TPageSlot *PS2Renderer_GetOrUploadTPage(s16 page, TexFormat fmt)
 	upload8:
 		{
 			PS2TPageSlot *slot = &s_tpage8Cache[bestIdx];
-			if (slot->valid && (s_gs != NULL))
+			u32 tUp0 = cpu_ticks();
+			if (slot->valid && (slot->queuedBatch == s_gifBatchId))
 			{
-				gsKit_queue_exec(s_gs);
+				PS2Renderer_FlushQueue();
 			}
 			int vramX = (p & 15) * 64;
 			int vramY = ((p >> 4) & 1) * 256;
@@ -483,12 +547,14 @@ internal PS2TPageSlot *PS2Renderer_GetOrUploadTPage(s16 page, TexFormat fmt)
 			SyncDCache(s_tpageStaging, s_tpageStaging + PS2_TPAGE_MAX_BYTES);
 			gsKit_texture_send((u32 *)s_tpageStaging, 128, 256, slot->vramAddr, GS_PSM_T8, 2, GS_CLUT_TEXTURE);
 			PS2Renderer_TexFlush();
+			g_ps2ProfTexUpTicks += (u32)(cpu_ticks() - tUp0);
 			g_ps2StatTPageUploads++;
 			slot->page = (s16)p;
 			slot->texFormat = TF_8_BIT;
 			slot->valid = 1;
 			slot->gen = curGen;
 			slot->lastUsed = ++s_lruTick;
+			slot->queuedBatch = s_gifBatchId;
 			return slot;
 		}
 	}
@@ -506,11 +572,13 @@ internal PS2TPageSlot *PS2Renderer_GetOrUploadTPage(s16 page, TexFormat fmt)
 		}
 		if (s_tpage16Slot.valid && (s_tpage16Slot.page == p) && (s_tpage16Slot.gen == maxGen))
 		{
+			s_tpage16Slot.queuedBatch = s_gifBatchId;
 			return &s_tpage16Slot;
 		}
-		if (s_tpage16Slot.valid && (s_gs != NULL))
+		u32 tUp0 = cpu_ticks();
+		if (s_tpage16Slot.valid && (s_tpage16Slot.queuedBatch == s_gifBatchId))
 		{
-			gsKit_queue_exec(s_gs);
+			PS2Renderer_FlushQueue();
 		}
 		int vramX = baseCol * 64;
 		int vramY = baseRow * 256;
@@ -526,11 +594,13 @@ internal PS2TPageSlot *PS2Renderer_GetOrUploadTPage(s16 page, TexFormat fmt)
 		SyncDCache(s_tpage16Staging, s_tpage16Staging + 256 * 256);
 		gsKit_texture_send((u32 *)s_tpage16Staging, 256, 256, s_tpage16Slot.vramAddr, GS_PSM_CT16, 4, GS_CLUT_NONE);
 		PS2Renderer_TexFlush();
+		g_ps2ProfTexUpTicks += (u32)(cpu_ticks() - tUp0);
 		g_ps2StatTPageUploads++;
 		s_tpage16Slot.page = (s16)p;
 		s_tpage16Slot.texFormat = TF_16_BIT;
 		s_tpage16Slot.valid = 1;
 		s_tpage16Slot.gen = maxGen;
+		s_tpage16Slot.queuedBatch = s_gifBatchId;
 		return &s_tpage16Slot;
 	}
 }
@@ -569,6 +639,7 @@ internal PS2ClutSlot *PS2Renderer_GetOrUploadClut(s16 clut, TexFormat fmt, int s
 			cache[i].lastUsed = ++s_lruTick;
 			if (cache[i].gen == curGen)
 			{
+				cache[i].queuedBatch = s_gifBatchId;
 				return &cache[i];
 			}
 			bestIdx = i;
@@ -590,10 +661,11 @@ upload:
 	{
 		PS2ClutSlot *slot = &cache[bestIdx];
 		const u16 *src = &s_ps1Vram[clutY * VRAM_WIDTH + clutX];
+		u32 tUp0 = cpu_ticks();
 
-		if ((slot->clut >= 0) && (s_gs != NULL))
+		if ((slot->clut >= 0) && (slot->queuedBatch == s_gifBatchId))
 		{
-			gsKit_queue_exec(s_gs);
+			PS2Renderer_FlushQueue();
 		}
 
 		if (fmt == TF_4_BIT)
@@ -628,12 +700,14 @@ upload:
 		}
 
 		PS2Renderer_TexFlush();
+		g_ps2ProfTexUpTicks += (u32)(cpu_ticks() - tUp0);
 		g_ps2StatClutUploads++;
 		slot->clut = clut;
 		slot->texFormat = (u8)fmt;
 		slot->semiPass = (u8)semiPass;
 		slot->gen = curGen;
 		slot->lastUsed = ++s_lruTick;
+		slot->queuedBatch = s_gifBatchId;
 		return slot;
 	}
 }
@@ -789,6 +863,10 @@ void NativeRenderer_BeginScene(void)
 	s_lastEnableBlend = -1;
 	s_lastAlphaCutout = -1;
 	s_lastBlendMode = (BlendMode)-1;
+	s_lastPrimReg = ~0ULL;
+	s_lastTex0Reg = ~0ULL;
+	s_lastBoundClutAddr = 0xffffffffu;
+	s_texBaseSetupDone = 0;
 	PS2Renderer_SetScissor(0, PS2_SCREEN_WIDTH - 1, 0, PS2_SCREEN_HEIGHT - 1);
 }
 
@@ -798,12 +876,7 @@ void NativeRenderer_EndScene(void)
 
 void NativeRenderer_EndGpuFrame(void)
 {
-	if (s_gs == NULL)
-	{
-		return;
-	}
-
-	gsKit_queue_exec(s_gs);
+	PS2Renderer_FlushQueue();
 }
 
 void NativeRenderer_FinishGpuMeasurements(void)
@@ -881,9 +954,11 @@ void NativeRenderer_PresentVRAMRect(int displayX, int displayY, int displayW, in
 	tex.Filter = GS_FILTER_LINEAR;
 	gsKit_setup_tbw(&tex);
 
-	gsKit_queue_exec(s_gs);
+	PS2Renderer_FlushQueue();
 	gsKit_texture_send(tex.Mem, tex.Width, tex.Height, tex.Vram, tex.PSM, tex.TBW, GS_CLUT_NONE);
 	PS2Renderer_TexFlush();
+	s_lastPrimReg = ~0ULL;
+	s_texBaseSetupDone = 0;
 
 	PS2Renderer_SetScissor(0, PS2_SCREEN_WIDTH - 1, 0, PS2_SCREEN_HEIGHT - 1);
 	PS2Renderer_ApplyAlphaAndTest(0, 0);
@@ -943,6 +1018,7 @@ void NativeRenderer_Clear(int x, int y, int w, int h, u8 r, u8 g, u8 b)
 	}
 
 	PS2Renderer_ApplyAlphaAndTest(0, 0);
+	s_lastPrimReg = ~0ULL;
 	gsKit_prim_sprite(s_gs, x0, y0, x1, y1, 0, GS_SETREG_RGBAQ(r, g, b, 0x80, 0x00));
 }
 
@@ -962,12 +1038,26 @@ void NativeRenderer_ClearVRAM(int x, int y, int w, int h, u8 r, u8 g, u8 b)
 	}
 
 	u16 color = PS2Renderer_PackRGB24ToPSX15(r, g, b);
+	u32 color32 = ((u32)color << 16) | color;
+	u64 color64 = ((u64)color32 << 32) | color32;
 	for (int row = 0; row < h; row++)
 	{
 		u16 *dst = &s_ps1Vram[(y + row) * VRAM_WIDTH + x];
-		for (int col = 0; col < w; col++)
+		int col = 0;
+		while ((col < w) && (((uintptr_t)(dst + col) & 7u) != 0))
 		{
-			dst[col] = color;
+			dst[col++] = color;
+		}
+		u64 *dst64 = (u64 *)(dst + col);
+		int count64 = (w - col) >> 2;
+		for (int i = 0; i < count64; i++)
+		{
+			dst64[i] = color64;
+		}
+		col += count64 << 2;
+		while (col < w)
+		{
+			dst[col++] = color;
 		}
 	}
 
@@ -1140,8 +1230,8 @@ void NativeRenderer_SetProjection(const RECT16 *drawRect, const DISPENV *display
 
 	s_scaleX = (float)PS2_SCREEN_WIDTH / (float)s_projW;
 	s_scaleY = (float)PS2_SCREEN_HEIGHT / (float)s_projH;
-	s_scaleX16 = s_scaleX * 16.0f;
-	s_scaleY16 = s_scaleY * 16.0f;
+	s_scaleXFix = (s32)((((s64)PS2_SCREEN_WIDTH << 16) + (s_projW >> 1)) / s_projW);
+	s_scaleYFix = (s32)((((s64)PS2_SCREEN_HEIGHT << 16) + (s_projH >> 1)) / s_projH);
 }
 
 void NativeRenderer_SetupClipMode(const RECT16 *clipRect, const DISPENV *displayEnv, int enable)
@@ -1233,8 +1323,8 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 	const int enableBlend = (s_blendMode != BM_NONE);
 	const int offX = s_gs->OffsetX;
 	const int offY = s_gs->OffsetY;
-	const float sx16 = s_scaleX16;
-	const float sy16 = s_scaleY16;
+	const s32 sxFix = s_scaleXFix;
+	const s32 syFix = s_scaleYFix;
 
 	PS2Renderer_ApplyAlphaAndTest(enableBlend, textured);
 
@@ -1265,8 +1355,8 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 			const GrVertex *v = &s_vertexPtr[startVertex + t * 3];
 			for (int i = 0; i < numVerts; i++, v++)
 			{
-				int ix = (int)((float)v->x * sx16) + offX;
-				int iy = (int)((float)v->y * sy16) + offY;
+				int ix = (((s32)v->x * sxFix) >> 12) + offX;
+				int iy = (((s32)v->y * syFix) >> 12) + offY;
 				*p_data++ = GS_SETREG_RGBAQ(v->r, v->g, v->b, 0x80, 0x00);
 				*p_data++ = GS_SETREG_XYZ2(ix, iy, 0);
 			}
@@ -1276,11 +1366,14 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 	}
 
 	/* Textured triangles: bind TEX0_1 (TCC=1 RGBA!) once per (page, clut) and emit fast REGLIST batches (72 B/tri!) */
-	GSTEXTURE tex;
-	memset(&tex, 0, sizeof(tex));
-	tex.Filter = g_cfg_bilinearFiltering ? GS_FILTER_LINEAR : GS_FILTER_NEAREST;
-
 	PS2Renderer_SetPrimReg(1, enableBlend);
+
+	const TexFormat texFmt = s_boundTexFormat;
+	const int is16Bit = (texFmt == TF_16_BIT);
+	const u32 psm = (texFmt == TF_4_BIT) ? GS_PSM_T4 : ((texFmt == TF_8_BIT) ? GS_PSM_T8 : GS_PSM_CT16);
+	const u32 tbw = (texFmt == TF_8_BIT) ? 2u : 4u;
+	const int tw = (texFmt == TF_8_BIT) ? 7 : 8;
+	const int th = 8;
 
 	s16 lastPage = -1;
 	s16 lastClut = -1;
@@ -1292,46 +1385,16 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 		s16 page = vHead->page;
 		s16 clut = vHead->clut;
 
-		if ((page != lastPage) || ((s_boundTexFormat != TF_16_BIT) && (clut != lastClut)))
+		if ((page != lastPage) || (!is16Bit && (clut != lastClut)))
 		{
-			PS2TPageSlot *tpSlot = PS2Renderer_GetOrUploadTPage(page, s_boundTexFormat);
-			int tw = 8;
-			int th = 8;
-			tex.Vram = tpSlot->vramAddr;
-
-			if (s_boundTexFormat == TF_4_BIT)
+			PS2TPageSlot *tpSlot = PS2Renderer_GetOrUploadTPage(page, texFmt);
+			u32 clutAddr = 0;
+			if (!is16Bit)
 			{
-				PS2ClutSlot *clSlot = PS2Renderer_GetOrUploadClut(clut, TF_4_BIT, s_semiTransPass);
-				tex.Width = 256;
-				tex.Height = 256;
-				tex.PSM = GS_PSM_T4;
-				tex.ClutPSM = GS_PSM_CT32;
-				tex.VramClut = clSlot->vramAddr;
-				gsKit_setup_tbw(&tex);
-				tw = 8;
+				PS2ClutSlot *clSlot = PS2Renderer_GetOrUploadClut(clut, texFmt, s_semiTransPass);
+				clutAddr = clSlot->vramAddr;
 			}
-			else if (s_boundTexFormat == TF_8_BIT)
-			{
-				PS2ClutSlot *clSlot = PS2Renderer_GetOrUploadClut(clut, TF_8_BIT, s_semiTransPass);
-				tex.Width = 128;
-				tex.Height = 256;
-				tex.PSM = GS_PSM_T8;
-				tex.ClutPSM = GS_PSM_CT32;
-				tex.VramClut = clSlot->vramAddr;
-				gsKit_setup_tbw(&tex);
-				tw = 7;
-			}
-			else
-			{
-				tex.Width = 256;
-				tex.Height = 256;
-				tex.PSM = GS_PSM_CT16;
-				tex.VramClut = 0;
-				gsKit_setup_tbw(&tex);
-				tw = 8;
-			}
-
-			PS2Renderer_BindPS1Texture(&tex, tw, th);
+			PS2Renderer_BindPS1TextureFast(tpSlot->vramAddr, tbw, psm, tw, th, clutAddr);
 			lastPage = page;
 			lastClut = clut;
 		}
@@ -1341,7 +1404,7 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 		while ((t + batch < triangles) && (batch < 64))
 		{
 			const GrVertex *vn = &s_vertexPtr[startVertex + (t + batch) * 3];
-			if ((vn->page != page) || ((s_boundTexFormat != TF_16_BIT) && (vn->clut != clut)))
+			if ((vn->page != page) || (!is16Bit && (vn->clut != clut)))
 			{
 				break;
 			}
@@ -1360,8 +1423,8 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 			const GrVertex *v = &s_vertexPtr[startVertex + t * 3];
 			for (int i = 0; i < numVerts; i++, v++)
 			{
-				int ix = (int)((float)v->x * sx16) + offX;
-				int iy = (int)((float)v->y * sy16) + offY;
+				int ix = (((s32)v->x * sxFix) >> 12) + offX;
+				int iy = (((s32)v->y * syFix) >> 12) + offY;
 				int iu = ((int)v->u << 4) + ((int)v->tcx << 3);
 				int iv = ((int)v->v << 4) + ((int)v->tcy << 3);
 				if (iu < 0) iu = 0;

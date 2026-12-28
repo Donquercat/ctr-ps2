@@ -1151,7 +1151,11 @@ internal void NativeAudio_AdsrRunEnvelopeStep(struct NativeAudioVoice *voice, in
 	}
 	else if (exponential && decreasing)
 	{
+#if defined(CTR_PS2)
+		adsrStep = (int)(((s32)adsrStep * voice->adsrLevel) >> 15);
+#else
 		adsrStep = (int)(((s64)adsrStep * voice->adsrLevel) / 0x8000);
+#endif
 		if (voice->adsrPhase == NATIVE_AUDIO_ADSR_RELEASE && adsrStep == 0 && voice->adsrLevel > 0)
 		{
 			adsrStep = -1;
@@ -2761,6 +2765,169 @@ internal int NativeAudio_RenderFramesNoLock(s16 *out, int frameCount)
 		return 0;
 	}
 
+#if defined(CTR_PS2)
+	if (!s_audio.init)
+	{
+		memset(out, 0, (size_t)frameCount * NATIVE_AUDIO_CHANNELS * sizeof(s16));
+		return frameCount;
+	}
+
+	/* Fast block-based PS2 EE mixer:
+	 * - Voice-outer loop hoists all per-voice checks, volume multiplies, and pitch clamps out of the sample loop.
+	 * - Zero 64-bit divisions per sample; linear 22050 Hz XA interpolation using positionFp += stepFp. */
+	s32 mixBuf[NATIVE_AUDIO_VBLANK_FRAMES * NATIVE_AUDIO_CHANNELS];
+	int pos = 0;
+	while (pos < frameCount)
+	{
+		int chunk = frameCount - pos;
+		if (chunk > NATIVE_AUDIO_VBLANK_FRAMES)
+		{
+			chunk = NATIVE_AUDIO_VBLANK_FRAMES;
+		}
+		memset(mixBuf, 0, (size_t)chunk * NATIVE_AUDIO_CHANNELS * sizeof(s32));
+
+		/* 1. Mix XA stream (music / announcer) using fast 16.16 linear interpolation */
+		if (s_audio.xa.active && (s_audio.xaStream.sectors != NULL))
+		{
+			const u64 outputFrameCount = NativeAudio_GetXAOutputFrameCount(s_audio.xa.frameCount, s_audio.xa.sampleRate);
+			if ((outputFrameCount == 0) || (s_audio.xa.outputFrame >= outputFrameCount))
+			{
+				s_audio.xa.active = 0;
+			}
+			else
+			{
+				const s32 xaGainL = ((s32)s_audio.xa.volumeLeft * (s32)s_audio.masterVolumeLeft) >> 15;
+				const s32 xaGainR = ((s32)s_audio.xa.volumeRight * (s32)s_audio.masterVolumeRight) >> 15;
+				const int doMix = s_audio.cdMixEnabled && ((xaGainL != 0) || (xaGainR != 0));
+				const u32 stepFp = s_audio.xa.stepFp;
+				const u64 maxSrcFrame = (u64)s_audio.xa.frameCount;
+
+				for (int f = 0; f < chunk; f++)
+				{
+					if (s_audio.xa.outputFrame >= outputFrameCount)
+					{
+						s_audio.xa.active = 0;
+						break;
+					}
+					if (doMix)
+					{
+						const u64 srcFrame = s_audio.xa.positionFp >> NATIVE_AUDIO_FP_SHIFT;
+						const s32 frac = (s32)((s_audio.xa.positionFp >> 8) & 0xffu);
+						struct NativeAudioXaStream *xs = &s_audio.xaStream;
+						while ((srcFrame + 1 >= xs->decodedFrames) && NativeAudio_XaStreamDecodeNextSectorNoLock())
+						{
+						}
+						if ((srcFrame < xs->decodedFrames) && ((xs->decodedFrames - srcFrame) <= NATIVE_AUDIO_XA_RING_FRAMES))
+						{
+							const size_t idx0 = ((size_t)srcFrame & (NATIVE_AUDIO_XA_RING_FRAMES - 1)) * 2;
+							const s32 l0 = xs->ring[idx0];
+							const s32 r0 = xs->ring[idx0 + 1];
+							s32 sl = l0;
+							s32 sr = r0;
+							if ((srcFrame + 1 < maxSrcFrame) && (srcFrame + 1 < xs->decodedFrames))
+							{
+								const size_t idx1 = ((size_t)(srcFrame + 1) & (NATIVE_AUDIO_XA_RING_FRAMES - 1)) * 2;
+								sl = l0 + (((xs->ring[idx1] - l0) * frac) >> 8);
+								sr = r0 + (((xs->ring[idx1 + 1] - r0) * frac) >> 8);
+							}
+							mixBuf[f * 2] += (sl * xaGainL) >> 15;
+							mixBuf[f * 2 + 1] += (sr * xaGainR) >> 15;
+						}
+					}
+					s_audio.xa.outputFrame++;
+					s_audio.xa.positionFp += stepFp;
+				}
+				if (s_audio.xa.outputFrame >= outputFrameCount)
+				{
+					s_audio.xa.outputFrame = outputFrameCount;
+					s_audio.xa.active = 0;
+				}
+			}
+		}
+
+		/* 2. Mix active SPU voices (voice-outer loop) */
+		if (!s_audio.muted)
+		{
+			const s32 masterL = (s32)s_audio.masterVolumeLeft;
+			const s32 masterR = (s32)s_audio.masterVolumeRight;
+
+			for (int i = 0; i < NATIVE_AUDIO_SPU_VOICE_COUNT; i++)
+			{
+				struct NativeAudioVoice *voice = &s_audio.voices[i];
+				if (!voice->active || !voice->stream.valid || (voice->adsrPhase == NATIVE_AUDIO_ADSR_OFF))
+				{
+					continue;
+				}
+
+				u32 step = (u32)voice->attr.pitch;
+				if (step == 0)
+				{
+					for (int f = 0; f < chunk; f++)
+					{
+						NativeAudio_AdsrAdvance(voice);
+					}
+					continue;
+				}
+				if (step > NATIVE_AUDIO_PITCH_STEP_MAX)
+				{
+					step = NATIVE_AUDIO_PITCH_STEP_MAX;
+				}
+				const u32 pitchDelta = step << NATIVE_AUDIO_PITCH_SCALE_SHIFT;
+				const s32 gainL = ((s32)voice->attr.volume.left * masterL) >> 15;
+				const s32 gainR = ((s32)voice->attr.volume.right * masterR) >> 15;
+				const int audible = (gainL != 0) || (gainR != 0);
+
+				for (int f = 0; f < chunk; f++)
+				{
+					if (voice->adsrPhase == NATIVE_AUDIO_ADSR_OFF)
+					{
+						break;
+					}
+					if (audible && (voice->adsrLevel != 0))
+					{
+						const struct NativeAudioVoiceStream *st = &voice->stream;
+						const int sampleIndex = (int)(st->pitchCounter >> NATIVE_AUDIO_PITCH_SAMPLE_SHIFT);
+						const int frac = (int)((st->pitchCounter >> 4) & 0xffu);
+						const int prev = (sampleIndex > 0) ? st->decoded[sampleIndex - 1] : st->hist[2];
+						const int curr = st->decoded[sampleIndex];
+						int sample = prev + (((curr - prev) * frac) >> 8);
+						if (voice->adsrLevel < NATIVE_AUDIO_ADSR_MAX)
+						{
+							sample = (sample * voice->adsrLevel) >> 15;
+						}
+						mixBuf[f * 2] += (sample * gainL) >> 15;
+						mixBuf[f * 2 + 1] += (sample * gainR) >> 15;
+					}
+					NativeAudio_AdsrAdvance(voice);
+
+					voice->stream.pitchCounter += pitchDelta;
+					while (voice->stream.pitchCounter >= NATIVE_AUDIO_PITCH_BLOCK_SPAN)
+					{
+						voice->stream.pitchCounter -= NATIVE_AUDIO_PITCH_BLOCK_SPAN;
+						if (!NativeAudio_VoiceStreamAdvanceBlock(voice))
+						{
+							NativeAudio_AdsrForceOff(voice);
+							break;
+						}
+					}
+				}
+			}
+		}
+
+		/* 3. Clamp to s16 stereo output */
+		s16 *dst = &out[pos * NATIVE_AUDIO_CHANNELS];
+		for (int i = 0; i < chunk * 2; i++)
+		{
+			s32 s = mixBuf[i];
+			if (s > 32767) s = 32767;
+			else if (s < -32768) s = -32768;
+			dst[i] = (s16)s;
+		}
+
+		pos += chunk;
+	}
+	return frameCount;
+#else
 	for (int frame = 0; frame < frameCount; frame++)
 	{
 		if (s_audio.init)
@@ -2775,6 +2942,7 @@ internal int NativeAudio_RenderFramesNoLock(s16 *out, int frameCount)
 	}
 
 	return frameCount;
+#endif
 }
 
 void NativeAudio_StepVBlank(void)

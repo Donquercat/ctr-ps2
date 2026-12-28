@@ -11,6 +11,10 @@
 
 #if !defined(CTR_PS2)
 #include <SDL3/SDL.h>
+#else
+#include <timer.h>
+extern u64 g_ps2ProfParseTicks;
+extern u32 g_ps2StatSplits;
 #endif
 
 #include "platform/native_log.h"
@@ -298,12 +302,47 @@ void MakeLineArray(GrVertex *vertex, VERTTYPE *p0, VERTTYPE *p1)
 	} // TODO diagonal line alignment
 }
 
+#if defined(CTR_PS2)
+internal inline void DrawEnvOffsetInt(s16 *ofsX, s16 *ofsY)
+{
+	if (activeDrawEnv.dfe)
+	{
+		*ofsX = (s16)(activeDrawEnv.ofs[0] - activeDispEnv.disp.x);
+		*ofsY = (s16)(activeDrawEnv.ofs[1] - activeDispEnv.disp.y);
+	}
+	else
+	{
+		*ofsX = (s16)(activeDrawEnv.ofs[0] - activeDrawEnv.clip.x);
+		*ofsY = (s16)(activeDrawEnv.ofs[1] - activeDrawEnv.clip.y);
+	}
+}
+#endif
+
 void MakeVertexTriangle(GrVertex *vertex, VERTTYPE *p0, VERTTYPE *p1, VERTTYPE *p2)
 {
 	assert(p0);
 	assert(p1);
 	assert(p2);
 
+#if defined(CTR_PS2)
+	s16 ofsX, ofsY;
+	DrawEnvOffsetInt(&ofsX, &ofsY);
+
+	vertex[0].x = (s16)(p0[0] + ofsX);
+	vertex[0].y = (s16)(p0[1] + ofsY);
+	vertex[0].tcx = 0;
+	vertex[0].tcy = 0;
+
+	vertex[1].x = (s16)(p1[0] + ofsX);
+	vertex[1].y = (s16)(p1[1] + ofsY);
+	vertex[1].tcx = 0;
+	vertex[1].tcy = 0;
+
+	vertex[2].x = (s16)(p2[0] + ofsX);
+	vertex[2].y = (s16)(p2[1] + ofsY);
+	vertex[2].tcx = 0;
+	vertex[2].tcy = 0;
+#else
 	float ofsX, ofsY;
 	DrawEnvOffset(&ofsX, &ofsY);
 
@@ -317,6 +356,7 @@ void MakeVertexTriangle(GrVertex *vertex, VERTTYPE *p0, VERTTYPE *p1, VERTTYPE *
 
 	vertex[2].x = p2[0] + ofsX;
 	vertex[2].y = p2[1] + ofsY;
+#endif
 }
 
 void MakeVertexQuad(GrVertex *vertex, VERTTYPE *p0, VERTTYPE *p1, VERTTYPE *p2, VERTTYPE *p3)
@@ -326,6 +366,30 @@ void MakeVertexQuad(GrVertex *vertex, VERTTYPE *p0, VERTTYPE *p1, VERTTYPE *p2, 
 	assert(p2);
 	assert(p3);
 
+#if defined(CTR_PS2)
+	s16 ofsX, ofsY;
+	DrawEnvOffsetInt(&ofsX, &ofsY);
+
+	vertex[0].x = (s16)(p0[0] + ofsX);
+	vertex[0].y = (s16)(p0[1] + ofsY);
+	vertex[0].tcx = 0;
+	vertex[0].tcy = 0;
+
+	vertex[1].x = (s16)(p1[0] + ofsX);
+	vertex[1].y = (s16)(p1[1] + ofsY);
+	vertex[1].tcx = 0;
+	vertex[1].tcy = 0;
+
+	vertex[2].x = (s16)(p2[0] + ofsX);
+	vertex[2].y = (s16)(p2[1] + ofsY);
+	vertex[2].tcx = 0;
+	vertex[2].tcy = 0;
+
+	vertex[3].x = (s16)(p3[0] + ofsX);
+	vertex[3].y = (s16)(p3[1] + ofsY);
+	vertex[3].tcx = 0;
+	vertex[3].tcy = 0;
+#else
 	float ofsX, ofsY;
 	DrawEnvOffset(&ofsX, &ofsY);
 
@@ -342,12 +406,40 @@ void MakeVertexQuad(GrVertex *vertex, VERTTYPE *p0, VERTTYPE *p1, VERTTYPE *p2, 
 
 	vertex[3].x = p3[0] + ofsX;
 	vertex[3].y = p3[1] + ofsY;
+#endif
 }
 
 void MakeVertexRect(GrVertex *vertex, VERTTYPE *p0, s16 w, s16 h)
 {
 	assert(p0);
 
+#if defined(CTR_PS2)
+	s16 ofsX, ofsY;
+	DrawEnvOffsetInt(&ofsX, &ofsY);
+
+	s16 x0 = (s16)(p0[0] + ofsX);
+	s16 y0 = (s16)(p0[1] + ofsY);
+
+	vertex[0].x = x0;
+	vertex[0].y = y0;
+	vertex[0].tcx = 0;
+	vertex[0].tcy = 0;
+
+	vertex[1].x = x0;
+	vertex[1].y = (s16)(y0 + h);
+	vertex[1].tcx = 0;
+	vertex[1].tcy = 0;
+
+	vertex[2].x = (s16)(x0 + w);
+	vertex[2].y = (s16)(y0 + h);
+	vertex[2].tcx = 0;
+	vertex[2].tcy = 0;
+
+	vertex[3].x = (s16)(x0 + w);
+	vertex[3].y = y0;
+	vertex[3].tcx = 0;
+	vertex[3].tcy = 0;
+#else
 	float ofsX, ofsY;
 	DrawEnvOffset(&ofsX, &ofsY);
 
@@ -364,6 +456,7 @@ void MakeVertexRect(GrVertex *vertex, VERTTYPE *p0, s16 w, s16 h)
 
 	vertex[3].x = vertex[0].x + w;
 	vertex[3].y = vertex[0].y;
+#endif
 }
 
 void MakeTexcoordQuad(GrVertex *vertex, u8 *uv0, u8 *uv1, u8 *uv2, u8 *uv3, s16 page, s16 clut, u8 dither)
@@ -975,6 +1068,9 @@ void DrawAllSplits(void)
 	// next code ideally should be called before EndScene
 	NativeRenderer_UpdateVertexBuffer(s_gpu.vertexBuffer, s_gpu.vertexIndex);
 
+#if defined(CTR_PS2)
+	g_ps2StatSplits += (u32)s_gpu.splitIndex;
+#endif
 	for (int i = 1; i <= s_gpu.splitIndex; i++)
 	{
 		DrawSplit(&s_gpu.splits[i]);
@@ -1079,6 +1175,9 @@ void ParsePrimitivesLinkedList(u32 *p, int singlePrimitive)
 	}
 
 	NativePerf_BeginScope(NATIVE_PERF_BUCKET_DRAW_OTAG_PARSE);
+#if defined(CTR_PS2)
+	u32 tParseStart = cpu_ticks();
+#endif
 
 #ifdef CTR_NATIVE
 	if (!singlePrimitive && !NativeGpuLinks_IsRegisteredHostPointer(p) && !isendprim(p))
@@ -1177,6 +1276,9 @@ void ParsePrimitivesLinkedList(u32 *p, int singlePrimitive)
 		}
 	}
 
+#if defined(CTR_PS2)
+	g_ps2ProfParseTicks += (u32)(cpu_ticks() - tParseStart);
+#endif
 	NativePerf_EndScope(NATIVE_PERF_BUCKET_DRAW_OTAG_PARSE);
 }
 

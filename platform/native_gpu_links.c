@@ -25,6 +25,7 @@ global_variable uint32_t s_nativeGpuLinkNextToken = NATIVE_GPU_LINK_FIRST_DYNAMI
 // in the common case. Pure hint - falls back to the full scan, so behaviour is
 // unchanged. Index (not pointer) so it stays valid if the range array is reset.
 global_variable int s_lastHostRangeHit = 0;
+global_variable int s_lastTokenRangeHit = 0;
 
 static int NativeGpuLinks_AlignTokenSize(size_t size, uint32_t *tokenSizeOut)
 {
@@ -48,6 +49,7 @@ void NativeGpuLinks_Reset(void)
 	s_nativeGpuLinkRangeCount = 0;
 	s_nativeGpuLinkNextToken = NATIVE_GPU_LINK_FIRST_DYNAMIC_TOKEN;
 	s_lastHostRangeHit = 0;
+	s_lastTokenRangeHit = 0;
 }
 
 int NativeGpuLinks_IsTerminator(uint32_t token)
@@ -136,11 +138,21 @@ static const struct NativeGpuLinkRange *NativeGpuLinks_FindTokenRange(uint32_t t
 {
 	token &= 0x00ffffffu;
 
+	if (s_lastTokenRangeHit < s_nativeGpuLinkRangeCount)
+	{
+		const struct NativeGpuLinkRange *cached = &s_nativeGpuLinkRanges[s_lastTokenRangeHit];
+		if ((token >= cached->tokenStart) && (token < cached->tokenEnd))
+		{
+			return cached;
+		}
+	}
+
 	for (int i = 0; i < s_nativeGpuLinkRangeCount; i++)
 	{
 		const struct NativeGpuLinkRange *range = &s_nativeGpuLinkRanges[i];
 		if ((token >= range->tokenStart) && (token < range->tokenEnd))
 		{
+			s_lastTokenRangeHit = i;
 			return range;
 		}
 	}
