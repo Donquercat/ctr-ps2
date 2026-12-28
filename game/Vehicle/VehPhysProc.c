@@ -17,12 +17,12 @@ enum
 	    ACTION_DRIVING_WRONG_WAY | ACTION_TURBO_ITEM | ACTION_WEAPON_FIRE_REQUEST | ACTION_ENGINE_ECHO | ACTION_REVERSING_ENGINE | ACTION_RACE_TIMER_FROZEN |
 	    ACTION_AIRBORNE | ACTION_BOT | ACTION_BEHIND_START_LINE | ACTION_RACE_FINISHED | ACTION_TRACKER_TARGETED | ACTION_CHECKPOINT_BRANCH_PENDING |
 	    ACTION_HUMAN_HUMAN_COLLISION | ACTION_REVERSE_STEER_LEFT | ACTION_REVERSE_STEER_RIGHT,
-	VEH_PHYS_PROC_ITEM_ROLL_FAST_STOP_FRAMES = FPS_DOUBLE(70),
-	VEH_PHYS_PROC_WEAPON_COOLDOWN_EMPTY_FRAMES = FPS_DOUBLE(0x1e),
-	VEH_PHYS_PROC_WEAPON_COOLDOWN_STACK_FRAMES = FPS_DOUBLE(5),
+	VEH_PHYS_PROC_ITEM_ROLL_FAST_STOP_FRAMES = 70,
+	VEH_PHYS_PROC_WEAPON_COOLDOWN_EMPTY_FRAMES = 0x1e,
+	VEH_PHYS_PROC_WEAPON_COOLDOWN_STACK_FRAMES = 5,
 	VEH_PHYS_PROC_JUMP_BUTTON_MASK = BTN_R1 | BTN_L1,
 	VEH_PHYS_PROC_DEFAULT_DRIFT_BUTTON = BTN_R1,
-	VEH_PHYS_PROC_JUMP_BUFFER_FRAMES = FPS_DOUBLE(10),
+	VEH_PHYS_PROC_JUMP_BUFFER_FRAMES = 10,
 	VEH_PHYS_PROC_ASSUMED_CROSS_BUTTON = BTN_CROSS_one,
 	VEH_PHYS_PROC_INVISIBLE_REAPPEAR_FX = 0x62,
 	VEH_PHYS_PROC_ITEM_ROLL_NORMAL_FX = 0x5e,
@@ -65,7 +65,7 @@ enum
 	VEH_PHYS_PROC_STEER_BRAKE_STRENGTH = 0x40,
 	VEH_PHYS_PROC_STEER_RESET_FRAMES = 10000,
 	VEH_PHYS_PROC_WHEEL_ROTATION_STRENGTH = 0x40,
-	VEH_PHYS_PROC_WHEEL_ROTATION_INTERP_STEP = FPS_HALF(0x18),
+	VEH_PHYS_PROC_WHEEL_ROTATION_INTERP_STEP = 0x18,
 	VEH_PHYS_PROC_TIRE_COLOR_SPEED_AVERAGE_SHIFT = 1,
 	VEH_PHYS_PROC_TIRE_COLOR_STEP_BLEND_SHIFT = 3,
 	VEH_PHYS_PROC_TIRE_COLOR_STEP_RESULT_SHIFT = 0xc,
@@ -80,10 +80,10 @@ enum
 	VEH_PHYS_PROC_FRAME_TIME_SHIFT = 5,
 	VEH_PHYS_PROC_DRIFT_SPINOUT_THRESHOLD_SHIFT = 1,
 	VEH_PHYS_PROC_TURN_WOBBLE_START_ANGLE_MAX = 10,
-	VEH_PHYS_PROC_TURN_WOBBLE_START_TIMER = FPS_DOUBLE(8),
-	VEH_PHYS_PROC_TURN_WOBBLE_START_VELOCITY = FPS_HALF(0x14),
+	VEH_PHYS_PROC_TURN_WOBBLE_START_TIMER = 8,
+	VEH_PHYS_PROC_TURN_WOBBLE_START_VELOCITY = 0x14,
 	VEH_PHYS_PROC_TURN_WOBBLE_ANGLE_MAX = 0x32,
-	VEH_PHYS_PROC_TURN_WOBBLE_RETURN_VELOCITY = FPS_HALF(10),
+	VEH_PHYS_PROC_TURN_WOBBLE_RETURN_VELOCITY = 10,
 	VEH_PHYS_PROC_ANGLE_INTEGRATION_SHIFT = 0xd,
 	VEH_PHYS_PROC_DRIFT_MAX_BOOSTS = 3,
 	VEH_PHYS_PROC_DRIFT_METER_FULL_FX = 0xf,
@@ -2003,16 +2003,11 @@ void VehPhysProc_PowerSlide_PhysAngular(struct Thread *th, struct Driver *driver
 	// if drifting left
 	if (driftTurnInput > 0)
 	{
-#ifdef USE_60FPS
-		if ((GAME_TRACKER->timer & 1) != 0)
-#endif
-		{
-			driver->KartStates.Drifting.numFramesDrifting = (s16)CTR_MipsAddLo((u16)driver->KartStates.Drifting.numFramesDrifting, 1);
+		driver->KartStates.Drifting.numFramesDrifting = (s16)CTR_MipsAddLo((u16)driver->KartStates.Drifting.numFramesDrifting, 1);
 
-			if (driver->KartStates.Drifting.numFramesDrifting < 0)
-			{
-				driver->KartStates.Drifting.numFramesDrifting = 0;
-			}
+		if (driver->KartStates.Drifting.numFramesDrifting < 0)
+		{
+			driver->KartStates.Drifting.numFramesDrifting = 0;
 		}
 		goto driftFrameDone;
 	}
@@ -2020,28 +2015,18 @@ void VehPhysProc_PowerSlide_PhysAngular(struct Thread *th, struct Driver *driver
 	// if drifting right
 	if (driftTurnInput < 0)
 	{
-#ifdef USE_60FPS
-		if ((GAME_TRACKER->timer & 1) != 0)
-#endif
-		{
-			driver->KartStates.Drifting.numFramesDrifting = (s16)CTR_MipsSubLo((u16)driver->KartStates.Drifting.numFramesDrifting, 1);
+		driver->KartStates.Drifting.numFramesDrifting = (s16)CTR_MipsSubLo((u16)driver->KartStates.Drifting.numFramesDrifting, 1);
 
-			if (driver->KartStates.Drifting.numFramesDrifting > 0)
-			{
-				driver->KartStates.Drifting.numFramesDrifting = 0;
-			}
+		if (driver->KartStates.Drifting.numFramesDrifting > 0)
+		{
+			driver->KartStates.Drifting.numFramesDrifting = 0;
 		}
 		goto driftFrameDone;
 	}
 
 neutralDrift:
 	// Interpolate by 1 unit, until zero.
-#ifdef USE_60FPS
-	if ((GAME_TRACKER->timer & 1) != 0)
-#endif
-	{
-		driver->KartStates.Drifting.numFramesDrifting = VehCalc_InterpBySpeed((int)driver->KartStates.Drifting.numFramesDrifting, 1, 0);
-	}
+	driver->KartStates.Drifting.numFramesDrifting = VehCalc_InterpBySpeed((int)driver->KartStates.Drifting.numFramesDrifting, 1, 0);
 
 driftFrameDone:
 	if (spinRateNegated)

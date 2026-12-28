@@ -25,6 +25,11 @@ extern char **lngStrings CTR_PSX_MATCH_SECTION(".sbss");
 #define MAINFRAME_PERF_END(bucket)   ((void)0)
 #endif
 
+#ifdef CTR_PS2_INTERP60
+extern int g_ps2InterpSubframe;
+extern int g_ps2InterpActive;
+#endif
+
 #ifdef CTR_INTERNAL
 volatile int gCtrDebugSkipLevelGeometry = 0;
 #endif
@@ -55,104 +60,6 @@ static __inline__ void RainLogic(struct GameTracker *gGT)
 	}
 }
 
-#ifdef USE_60FPS
-static void PatchModel_60fps(struct Model *m)
-{
-	struct ModelHeader *h;
-	struct ModelAnim **a;
-	int i;
-	int j;
-	int loopNum;
-
-	if (m == NULL)
-	{
-		return;
-	}
-
-	h = m->headers;
-	if (h == NULL)
-	{
-		return;
-	}
-
-	/* Skip if already patched */
-	if (h[0].name[0xf] == 1)
-	{
-		return;
-	}
-	h[0].name[0xf] = 1;
-
-	/* Skip "big1" because it needs LODs for UI polygons */
-	if ((h[0].name[0] == 'b') && (h[0].name[1] == 'i') && (h[0].name[2] == 'g') && (h[0].name[3] == '1'))
-	{
-		return;
-	}
-
-	if ((m->id == -1) && (m->numHeaders == 4))
-	{
-		h[0].maxDistanceLOD = 0x1000;
-		h[1].maxDistanceLOD = 0;
-		h[2].maxDistanceLOD = 0;
-	}
-
-	for (i = 0; i < m->numHeaders; i++)
-	{
-		a = h[i].ptrAnimations;
-		loopNum = (int)h[i].numAnimations;
-		if (a == NULL)
-		{
-			continue;
-		}
-		for (j = 0; j < loopNum; j++)
-		{
-			if ((a[j] == NULL) || ((a[j]->numFrames & 0x8000u) != 0))
-			{
-				continue;
-			}
-			a[j]->numFrames = (u16)(((a[j]->numFrames << 1) - 1) | 0x8000u);
-		}
-	}
-}
-
-static void ScanInstances_60FPS(struct GameTracker *gGT)
-{
-	struct JitPool *instPool = &gGT->JitPools.instance;
-
-	if ((instPool->free.count == 0) || (instPool->taken.first == NULL))
-	{
-		return;
-	}
-
-	if (LOAD_IsOpen_Podiums())
-	{
-		struct Driver *d = gGT->drivers[0];
-		if ((d != NULL) && (d->instSelf != NULL))
-		{
-			d->instSelf->animFrame = FPS_DOUBLE(10);
-			PatchModel_60fps(d->instSelf->model);
-		}
-		return;
-	}
-
-	for (struct Instance *inst = (struct Instance *)instPool->taken.first; inst != NULL; inst = inst->next)
-	{
-		PatchModel_60fps(inst->model);
-	}
-
-	if (gGT->level1 != NULL)
-	{
-		for (u32 i = 0; i < gGT->level1->numInstances; i++)
-		{
-			struct Instance *inst = gGT->level1->ptrInstDefs[i].ptrInstance;
-			if (inst != NULL)
-			{
-				PatchModel_60fps(inst->model);
-			}
-		}
-	}
-}
-#endif
-
 static __inline__ void MenuHighlight(void)
 {
 	s32 fc;
@@ -160,7 +67,7 @@ static __inline__ void MenuHighlight(void)
 	s32 trig;
 
 	counterWord = (s32)(s16)frameCounter;
-	fc = FPS_HALF(counterWord) * 128;
+	fc = counterWord * 128;
 	// NOTE(aalhendi): Keep the raw tick and scaled angle in distinct operands.
 	CTR_PSX_DEPEND_VALUE(fc, counterWord);
 	trig = CTR_SinFromTable(g_trigApprox, fc);
@@ -671,18 +578,23 @@ static __inline__ void RenderAllLevelGeometry(struct GameTracker *gGT, struct Le
 		// === Temporary 60FPS macros ===
 		// Emulate 30fps on 60fps for SCVert and OVert
 
-		// if no SCVert
-		if (((level1->configFlags & 4) == 0) && (level1 != 0))
+#ifdef CTR_PS2_INTERP60
+		if (!g_ps2InterpSubframe)
+#endif
 		{
-			// assume OVert (no primitives generated here)
-			AnimateWater1P(FPS_HALF(gGT->timer), level1->numWaterVertices, level1->ptr_water, level1->ptr_tex_waterEnvMap, gGT->visMem1->visOVertList[0]);
-		}
+			// if no SCVert
+			if (((level1->configFlags & 4) == 0) && (level1 != 0))
+			{
+				// assume OVert (no primitives generated here)
+				AnimateWater1P(gGT->timer, level1->numWaterVertices, level1->ptr_water, level1->ptr_tex_waterEnvMap, gGT->visMem1->visOVertList[0]);
+			}
 
-		// if SCVert
-		else
-		{
-			// draw SCVert (no primitives generated here
-			AnimateQuad(CTR_MipsSll(gGT->timer, FPS_LEFTSHIFT(7)), level1->numSCVert, level1->ptrSCVert, gGT->visMem1->visSCVertList[0]);
+			// if SCVert
+			else
+			{
+				// draw SCVert (no primitives generated here
+				AnimateQuad(CTR_MipsSll(gGT->timer, 7), level1->numSCVert, level1->ptrSCVert, gGT->visMem1->visSCVertList[0]);
+			}
 		}
 
 		// camera of player 1
@@ -748,10 +660,14 @@ static __inline__ void RenderAllLevelGeometry(struct GameTracker *gGT, struct Le
 		CTR_ClearRenderLists_1P2P(gGT, 2);
 
 		// if no SCVert
+#ifdef CTR_PS2_INTERP60
+		if (!g_ps2InterpSubframe && ((level1->configFlags & 4) == 0))
+#else
 		if ((level1->configFlags & 4) == 0)
+#endif
 		{
 			// assume OVert (no primitives generated here)
-			AnimateWater2P(FPS_HALF(gGT->timer), level1->numWaterVertices, level1->ptr_water, level1->ptr_tex_waterEnvMap, gGT->visMem1->visOVertList[0],
+			AnimateWater2P(gGT->timer, level1->numWaterVertices, level1->ptr_water, level1->ptr_tex_waterEnvMap, gGT->visMem1->visOVertList[0],
 			               gGT->visMem1->visOVertList[1]);
 		}
 
@@ -953,15 +869,10 @@ static __inline__ void RenderVSYNC(struct GameTracker *gGT)
 	// render checkered flag
 	if ((GAME_TRACKER->renderFlags & RENDER_FLAG_CHECKERED_FLAG) != 0)
 	{
-#ifdef USE_60FPS
-		if (gGT->levelID != MAIN_MENU_LEVEL)
-#endif
-		{
-			// Wait until "next" vsync,
-			// Main Menu at 45fps will cap to 30fps
-			// Levels+RaceFlag at 25fps will cap to 20fps
-			VSync(0);
-		}
+		// Wait until "next" vsync,
+		// Main Menu at 45fps will cap to 30fps
+		// Levels+RaceFlag at 25fps will cap to 20fps
+		VSync(0);
 	}
 
 #ifdef CTR_NATIVE
@@ -1013,7 +924,11 @@ static __inline__ void RenderSubmit(struct GameTracker *gGT)
 
 #if defined(CTR_NATIVE)
 
-	vsyncTillFlip = FPS_HALF(2);
+#ifdef CTR_PS2_INTERP60
+	vsyncTillFlip = g_ps2InterpActive ? 1 : 2;
+#else
+	vsyncTillFlip = 2;
+#endif
 
 	// Native still renders immediately through PsyCross, so keep the host GPU's
 	// active draw/display envs in step with the retail DB selected this frame.
@@ -1030,7 +945,7 @@ static __inline__ void RenderSubmit(struct GameTracker *gGT)
 		s32 displayClock CTR_PSX_LOCAL_REGISTER_HINT("$5");
 
 		debugFlags = boolDebugDispEnv;
-		vsyncTillFlip = FPS_HALF(2);
+		vsyncTillFlip = 2;
 		displayClock = GAME_TRACKER->unk1cc4[0];
 		GAME_TRACKER->unk1cc4[5] = displayClock;
 
@@ -1071,12 +986,6 @@ void MainFrame_RenderFrame(struct GameTracker *gGT, struct GamepadSystem *gGamep
 	(void)gGamepads;
 
 	MAINFRAME_PERF_BEGIN(NATIVE_PERF_BUCKET_MAINFRAME_SETUP);
-#ifdef USE_60FPS
-	if ((gGT->renderFlags & 0x20) != 0)
-	{
-		ScanInstances_60FPS(gGT);
-	}
-#endif
 	{
 		s32 posY CTR_PSX_GLOBAL_REGISTER_HINT("$16");
 		s32 windowHeight;
@@ -1153,72 +1062,92 @@ DrawFinalLap:
 				continue;
 
 			timerBits = finalLapTextTimer[i];
-			textTimer = (s16)(FPS_DOUBLE(90) - (s32)timerBits);
+			textTimer = (s16)(90 - (s32)timerBits);
 
-			if (textTimer > FPS_DOUBLE(80))
+			if (textTimer > 80)
 			{
 				startX = CTR_MipsSra((s32)pb->rect.w, 1);
 				posY = CTR_MipsSra((s32)pb->rect.h, 2);
-				UI_Lerp2D_Linear(CTR_VECTOR_DATA(&finalLapPosition), (s16)startX, (s16)posY, -100, (s16)posY, textTimer - FPS_DOUBLE(80), FPS_DOUBLE(10));
+				UI_Lerp2D_Linear(CTR_VECTOR_DATA(&finalLapPosition), (s16)startX, (s16)posY, -100, (s16)posY, textTimer - 80, 10);
 			}
-			else if (textTimer > FPS_DOUBLE(10))
+			else if (textTimer > 10)
 			{
 				startX = CTR_MipsSra((s32)pb->rect.w, 1);
 				posY = CTR_MipsSra((s32)pb->rect.h, 2);
-				UI_Lerp2D_Linear(CTR_VECTOR_DATA(&finalLapPosition), (s16)startX, (s16)posY, (s16)startX, (s16)posY, textTimer - FPS_DOUBLE(10), FPS_DOUBLE(10));
+				UI_Lerp2D_Linear(CTR_VECTOR_DATA(&finalLapPosition), (s16)startX, (s16)posY, (s16)startX, (s16)posY, textTimer - 10, 10);
 			}
 			else
 			{
 				startX = (u16)pb->rect.w + 100;
 				endX = CTR_MipsSra((s32)pb->rect.w, 1);
 				posY = CTR_MipsSra((s32)pb->rect.h, 2);
-				UI_Lerp2D_Linear(CTR_VECTOR_DATA(&finalLapPosition), (s16)startX, (s16)posY, (s16)endX, (s16)posY, textTimer, FPS_DOUBLE(10));
+				UI_Lerp2D_Linear(CTR_VECTOR_DATA(&finalLapPosition), (s16)startX, (s16)posY, (s16)endX, (s16)posY, textTimer, 10);
 			}
 
 			DecalFont_DrawLineOT(lngStrings[LNG_FINAL_LAP], finalLapPosition.x, finalLapPosition.y, FONT_BIG, JUSTIFY_CENTER | ORANGE,
 			                     GAME_TRACKER->pushBuffer[i].ptrOT);
-			finalLapTextTimer[i]--;
+#ifdef CTR_PS2_INTERP60
+			if (!g_ps2InterpSubframe)
+#endif
+			{
+				finalLapTextTimer[i]--;
+			}
 		}
 	}
 
-	ElimBG_HandleState(GAME_TRACKER);
+#ifdef CTR_PS2_INTERP60
+	if (!g_ps2InterpSubframe)
+#endif
+	{
+		ElimBG_HandleState(GAME_TRACKER);
+	}
 
 	if (lev != 0)
 	{
 		ptr_mesh_info = lev->ptr_mesh_info;
 	}
 
-	if ((gGT->renderFlags & RENDER_FLAG_VISMEM_REFRESH_MASK) != 0)
+#ifdef CTR_PS2_INTERP60
+	if (!g_ps2InterpSubframe)
+#endif
 	{
-		MainFrame_VisMemFullFrame(gGT, lev);
-	}
-
-	if ((gGT->renderFlags & RENDER_FLAG_DRAW_LEVEL) != 0)
-	{
-		if (GAME_TRACKER->visMem1 != 0)
+		if ((gGT->renderFlags & RENDER_FLAG_VISMEM_REFRESH_MASK) != 0)
 		{
-			if (lev != 0)
+			MainFrame_VisMemFullFrame(gGT, lev);
+		}
+
+		if ((gGT->renderFlags & RENDER_FLAG_DRAW_LEVEL) != 0)
+		{
+			if (GAME_TRACKER->visMem1 != 0)
 			{
-				CTR_CycleTex_LEV(lev->ptr_anim_tex, gGT->timer);
+				if (lev != 0)
+				{
+					CTR_CycleTex_LEV(lev->ptr_anim_tex, gGT->timer);
+				}
+			}
+		}
+
+		if ((ptrActiveMenu != 0) || ((GAME_TRACKER->gameMode1 & END_OF_RACE) != 0))
+		{
+			RECTMENU_CollectInput();
+		}
+
+		if (ptrActiveMenu != 0)
+		{
+			if (g_loadingStage == LOAD_IDLE)
+			{
+				RECTMENU_ProcessState();
 			}
 		}
 	}
 
-	if ((ptrActiveMenu != 0) || ((GAME_TRACKER->gameMode1 & END_OF_RACE) != 0))
-	{
-		RECTMENU_CollectInput();
-	}
-
-	if (ptrActiveMenu != 0)
-	{
-		if (g_loadingStage == LOAD_IDLE)
-		{
-			RECTMENU_ProcessState();
-		}
-	}
-
 	RainLogic(gGT);
-	DropRain_MakeSound(gGT);
+#ifdef CTR_PS2_INTERP60
+	if (!g_ps2InterpSubframe)
+#endif
+	{
+		DropRain_MakeSound(gGT);
+	}
 	MenuHighlight();
 	MAINFRAME_PERF_END(NATIVE_PERF_BUCKET_MAINFRAME_SETUP);
 
@@ -1275,11 +1204,21 @@ DrawFinalLap:
 
 	RenderAllHeatParticles(gGT);
 
-	PushBuffer_FadeAllWindows();
+#ifdef CTR_PS2_INTERP60
+	if (!g_ps2InterpSubframe)
+#endif
+	{
+		PushBuffer_FadeAllWindows();
+	}
 	MAINFRAME_PERF_END(NATIVE_PERF_BUCKET_MAINFRAME_EFFECTS);
 
 	if (((gGT->renderFlags & RENDER_FLAG_DRAW_LEVEL) != 0) && (ptr_mesh_info != 0))
 	{
+#ifdef CTR_PS2_INTERP60
+extern int g_ps2InterpSubframe;
+extern int g_ps2InterpActive;
+#endif
+
 #ifdef CTR_INTERNAL
 		if (gCtrDebugSkipLevelGeometry == 0)
 #endif
@@ -1302,13 +1241,18 @@ DrawFinalLap:
 			DecalMP_03(gGT);
 		}
 
-		if (
-		    // if not cutscene
-		    // if not in adventure arena
-		    // if not in main menu
-		    ((gGT->gameMode1 & (GAME_CUTSCENE | ADVENTURE_ARENA | MAIN_MENU)) == 0) && (g_loadingStage != LOAD_REQUESTED))
+#ifdef CTR_PS2_INTERP60
+		if (!g_ps2InterpSubframe)
+#endif
 		{
-			DotLights_AudioAndVideo(gGT);
+			if (
+			    // if not cutscene
+			    // if not in adventure arena
+			    // if not in main menu
+			    ((gGT->gameMode1 & (GAME_CUTSCENE | ADVENTURE_ARENA | MAIN_MENU)) == 0) && (g_loadingStage != LOAD_REQUESTED))
+			{
+				DotLights_AudioAndVideo(gGT);
+			}
 		}
 
 		if ((GAME_TRACKER->renderFlags & RENDER_FLAG_SPLIT_SCREEN_LINES) != 0)
@@ -1319,7 +1263,11 @@ DrawFinalLap:
 		}
 
 		// if game is not loading
+#ifdef CTR_PS2_INTERP60
+		if (!g_ps2InterpSubframe && (g_loadingStage == LOAD_IDLE))
+#else
 		if (g_loadingStage == LOAD_IDLE)
+#endif
 		{
 			// If game is not paused
 			if ((GAME_TRACKER->gameMode1 & PAUSE_ALL) == 0)
@@ -1343,7 +1291,11 @@ DrawFinalLap:
 
 	// If in main menu, or in adventure arena,
 	// or in End-Of-Race menu
+#ifdef CTR_PS2_INTERP60
+	if (!g_ps2InterpSubframe && ((GAME_TRACKER->gameMode1 & (ADVENTURE_ARENA | END_OF_RACE | MAIN_MENU)) != 0))
+#else
 	if ((GAME_TRACKER->gameMode1 & (ADVENTURE_ARENA | END_OF_RACE | MAIN_MENU)) != 0)
+#endif
 	{
 		MAINFRAME_PERF_BEGIN(NATIVE_PERF_BUCKET_MAINFRAME_REFRESHCARD);
 		RefreshCard_Entry();

@@ -24,6 +24,7 @@
 /* Forward declarations from ps2_renderer.c */
 void PS2Renderer_WaitVSync(void);
 void PS2Renderer_ApplyDispBufferFromISR(void);
+void PS2Renderer_WaitPendingFlip(void);
 
 int g_dbg_polygonSelected = 0;
 
@@ -103,15 +104,18 @@ internal void PS2_ShutdownVBlankISR(void)
 
 void PS2Platform_WaitNextHWVBlank(void)
 {
+	u32 tv0 = cpu_ticks();
 	if (s_vblankHandlerId < 0)
 	{
 		PS2Renderer_WaitVSync();
+		s_profAccumVsyncTicks += (u32)(cpu_ticks() - tv0);
 		return;
 	}
 	DIntr();
 	s_waitingForVBlank = 1;
 	EIntr();
 	WaitSema(s_vblankSemaId);
+	s_profAccumVsyncTicks += (u32)(cpu_ticks() - tv0);
 }
 
 /* EE hardware cycle profiler (294.912 MHz CP0 Count) */
@@ -187,6 +191,8 @@ int Platform_BeginScene(void)
 		return 0;
 	}
 
+	/* Wait for any pending VBlank flip BEFORE starting the scene timer so idle wait is counted in vsync, not gs! */
+	PS2Renderer_WaitPendingFlip();
 	s_profSceneStartTick = cpu_ticks();
 	NativeRenderer_BeginScene();
 

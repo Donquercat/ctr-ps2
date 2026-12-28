@@ -353,7 +353,7 @@ void VehPhysGeneral_PhysAngular(struct Thread *thread, struct Driver *driverArg)
 					                          terrain->turnResponseScale),
 					            8);
 
-				currentRate = VehCalc_InterpBySpeed(currentRate, FPS_HALF(rate), 0);
+				currentRate = VehCalc_InterpBySpeed(currentRate, rate, 0);
 #else
 				int rateProduct;
 				int rateInput;
@@ -644,21 +644,10 @@ void VehPhysGeneral_PhysAngular(struct Thread *thread, struct Driver *driverArg)
 			lerpDriver = driver;
 			CTR_PSX_LOAD_SIGNED_HALF(driftAngleValue, driver, offsetof(struct Driver, turnAngleCurr), driver->turnAngleCurr);
 			lerpTurn = turnAngleValue;
-#ifdef USE_60FPS
-			if ((GAME_TRACKER->timer & 1) != 0)
-#endif
-			{
-				lerpResult = VehPhysGeneral_LerpToForwards(lerpDriver, driftAngleValue, lerpTurn, lerpTarget);
-				CTR_PSX_STORE_HALF(driver->turnAngleLerpVel, lerpResult);
-			}
-#ifdef USE_60FPS
-			else
-			{
-				lerpResult = driver->turnAngleLerpVel;
-			}
-#endif
+			lerpResult = VehPhysGeneral_LerpToForwards(lerpDriver, driftAngleValue, lerpTurn, lerpTarget);
 
 			narrowedTurnAngle = CTR_MipsSll(lerpResult, 16);
+			CTR_PSX_STORE_HALF(driver->turnAngleLerpVel, lerpResult);
 			CTR_PSX_SHIFT_RIGHT_ARITHMETIC(turnAngleValue, narrowedTurnAngle, 16);
 		}
 	}
@@ -716,7 +705,7 @@ void VehPhysGeneral_PhysAngular(struct Thread *thread, struct Driver *driverArg)
 				int rotationRateAbs;
 				int steerAccelerationResult;
 
-				steerAccelerationResult = VehCalc_SteerAccel(FPS_HALF(steeringFrames), (int)driver->const_SteerAccel_Stage2_FirstFrame,
+				steerAccelerationResult = VehCalc_SteerAccel(steeringFrames, (int)driver->const_SteerAccel_Stage2_FirstFrame,
 				                                             (int)driver->const_SteerAccel_Stage2_FrameLength, (int)driver->const_SteerAccel_Stage4_FirstFrame,
 				                                             (int)driver->const_SteerAccel_Stage1_MinSteer, (int)driver->const_SteerAccel_Stage1_MaxSteer);
 				rotationRateScaled = driver->const_SteerAccelTurnVelScale;
@@ -874,7 +863,7 @@ void VehPhysGeneral_PhysAngular(struct Thread *thread, struct Driver *driverArg)
 			{
 				CTR_PSX_NEGATE_IN_PLACE(wobbleStepAbs);
 			}
-			turnResistMaxBitshift = VehCalc_InterpBySpeed(wobbleAngleArg, FPS_HALF(wobbleStepAbs), 0);
+			turnResistMaxBitshift = VehCalc_InterpBySpeed(wobbleAngleArg, wobbleStepAbs, 0);
 		}
 		{
 			int mapSpeed;

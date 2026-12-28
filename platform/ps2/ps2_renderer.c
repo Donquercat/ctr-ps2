@@ -890,6 +890,14 @@ void NativeRenderer_ResetDevice(void)
 {
 }
 
+void PS2Renderer_WaitPendingFlip(void)
+{
+	while (s_pendingDispBuf >= 0)
+	{
+		PS2Platform_WaitNextHWVBlank();
+	}
+}
+
 void NativeRenderer_BeginScene(void)
 {
 	if (s_gs == NULL)
@@ -898,10 +906,7 @@ void NativeRenderer_BeginScene(void)
 	}
 
 	/* Ensure the previous frame's buffer was flipped to display before we draw into the new ActiveBuffer */
-	while (s_pendingDispBuf >= 0)
-	{
-		PS2Platform_WaitNextHWVBlank();
-	}
+	PS2Renderer_WaitPendingFlip();
 
 	/* Reset per-frame GS state caches */
 	s_lastScissorX0 = -1;

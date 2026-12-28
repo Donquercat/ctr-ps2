@@ -1,5 +1,9 @@
 #include <common.h>
 
+#ifdef CTR_PS2_INTERP60
+extern int g_ps2InterpSubframe;
+#endif
+
 // NOTE(aalhendi): Sibling MAIN units address g_gameTrackerPtr via $gp in retail.
 extern struct GameTracker *g_gameTrackerPtr CTR_PSX_MATCH_SECTION(".sdata");
 
@@ -35,10 +39,20 @@ void MainFrame_ResetDB(struct GameTracker *gGT, struct GamepadSystem *gGamepads)
 	s32 i;
 	(void)gGamepads;
 
-	LOAD_Hub_Main(ptrBigfile1);
+#ifdef CTR_PS2_INTERP60
+	if (!g_ps2InterpSubframe)
+#endif
+	{
+		LOAD_Hub_Main(ptrBigfile1);
+	}
 	gGT->swapchainIndex = 1 - gGT->swapchainIndex;
 	gGT->backBuffer = &gGT->db[gGT->swapchainIndex];
-	gGT->frameTimer_MainFrame_ResetDB++;
+#ifdef CTR_PS2_INTERP60
+	if (!g_ps2InterpSubframe)
+#endif
+	{
+		gGT->frameTimer_MainFrame_ResetDB++;
+	}
 	gGT->backBuffer->blurCameraMask = 0;
 	gGT->backBuffer->primMem.cursor = gGT->backBuffer->primMem.start;
 	gGT->backBuffer->primMem.primitiveCount = 0;

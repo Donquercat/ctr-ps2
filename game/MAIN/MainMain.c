@@ -244,6 +244,182 @@ void StateZero(void)
 }
 #endif
 
+#ifdef CTR_PS2_INTERP60
+/*
+ * Decoupled 30 Hz game logic + 60 FPS visual interpolation:
+ * - MainFrame_GameLogic() runs strictly at authentic 30 Hz (100% PS1 physics, timers, AI, menus).
+ * - During gameplay, each 30 Hz logic tick renders 2 visual 60 FPS frames:
+ *   Frame A (midpoint t=0.5 between previous tick and current tick for cameras + 3D instances)
+ *   Frame B (exact current tick t=1.0).
+ * - After Frame A renders, exact current tick state is restored before Frame B and next logic tick.
+ */
+#define PS2_INTERP_MAX_INSTS 512
+
+int g_ps2InterpSubframe = 0;
+int g_ps2InterpActive = 0;
+
+typedef struct
+{
+	struct Instance *inst;
+	MATRIX matrix;
+	SVec3 scale;
+} PS2InterpInstSnap;
+
+typedef struct
+{
+	int valid;
+	s32 levelID;
+	int numPlayers;
+	SVec3 camPos[4];
+	SVec3 camRot[4];
+	int instCount;
+	PS2InterpInstSnap insts[PS2_INTERP_MAX_INSTS];
+} PS2InterpSnap;
+
+static PS2InterpSnap s_interpPrev;
+static PS2InterpSnap s_interpCurr;
+
+static inline s16 PS2Interp_AngleMid(s16 prev, s16 curr)
+{
+	s32 diff = ((s32)curr - (s32)prev) & 4095;
+	if (diff >= 2048)
+	{
+		diff -= 4096;
+	}
+	return (s16)(prev + (diff >> 1));
+}
+
+static inline s32 PS2Interp_Abs32(s32 v)
+{
+	return (v < 0) ? -v : v;
+}
+
+static void PS2Interp_CaptureSnap(struct GameTracker *gGT, PS2InterpSnap *dst)
+{
+	int nPlyr = gGT->numPlyrCurrGame;
+	if (nPlyr < 1) nPlyr = 1;
+	if (nPlyr > 4) nPlyr = 4;
+
+	dst->valid = 1;
+	dst->levelID = gGT->levelID;
+	dst->numPlayers = nPlyr;
+	for (int p = 0; p < nPlyr; p++)
+	{
+		dst->camPos[p] = gGT->pushBuffer[p].pos;
+		dst->camRot[p] = gGT->pushBuffer[p].rot;
+	}
+
+	int count = 0;
+	struct JitPool *instPool = &gGT->JitPools.instance;
+	if (instPool->taken.first != NULL)
+	{
+		for (struct Instance *inst = (struct Instance *)instPool->taken.first; (inst != NULL) && (count < PS2_INTERP_MAX_INSTS); inst = inst->next)
+		{
+			dst->insts[count].inst = inst;
+			dst->insts[count].matrix = inst->matrix;
+			dst->insts[count].scale = inst->scale;
+			count++;
+		}
+	}
+	dst->instCount = count;
+}
+
+static void PS2Interp_ApplyMidpoint(struct GameTracker *gGT)
+{
+	PS2Interp_CaptureSnap(gGT, &s_interpCurr);
+
+	/* 1. Interpolate cameras (skip if teleported > 1024 units in 1 tick, e.g. camera cut/respawn) */
+	int nPlyr = s_interpCurr.numPlayers;
+	if (nPlyr > s_interpPrev.numPlayers)
+	{
+		nPlyr = s_interpPrev.numPlayers;
+	}
+	for (int p = 0; p < nPlyr; p++)
+	{
+		const SVec3 prevP = s_interpPrev.camPos[p];
+		const SVec3 currP = s_interpCurr.camPos[p];
+		const s32 manhattan = PS2Interp_Abs32((s32)currP.x - (s32)prevP.x) +
+		                      PS2Interp_Abs32((s32)currP.y - (s32)prevP.y) +
+		                      PS2Interp_Abs32((s32)currP.z - (s32)prevP.z);
+		if (manhattan < 1024)
+		{
+			gGT->pushBuffer[p].pos.x = (s16)(((s32)prevP.x + (s32)currP.x) >> 1);
+			gGT->pushBuffer[p].pos.y = (s16)(((s32)prevP.y + (s32)currP.y) >> 1);
+			gGT->pushBuffer[p].pos.z = (s16)(((s32)prevP.z + (s32)currP.z) >> 1);
+			gGT->pushBuffer[p].rot.x = PS2Interp_AngleMid(s_interpPrev.camRot[p].x, s_interpCurr.camRot[p].x);
+			gGT->pushBuffer[p].rot.y = PS2Interp_AngleMid(s_interpPrev.camRot[p].y, s_interpCurr.camRot[p].y);
+			gGT->pushBuffer[p].rot.z = PS2Interp_AngleMid(s_interpPrev.camRot[p].z, s_interpCurr.camRot[p].z);
+		}
+	}
+
+	/* 2. Interpolate active 3D instances (karts, racers, wheels, items, crates, hazards) */
+	for (int i = 0; i < s_interpCurr.instCount; i++)
+	{
+		struct Instance *inst = s_interpCurr.insts[i].inst;
+		const PS2InterpInstSnap *prevSnap = NULL;
+
+		/* Fast path: pool order rarely changes between consecutive ticks */
+		if ((i < s_interpPrev.instCount) && (s_interpPrev.insts[i].inst == inst))
+		{
+			prevSnap = &s_interpPrev.insts[i];
+		}
+		else
+		{
+			for (int j = 0; j < s_interpPrev.instCount; j++)
+			{
+				if (s_interpPrev.insts[j].inst == inst)
+				{
+					prevSnap = &s_interpPrev.insts[j];
+					break;
+				}
+			}
+		}
+		if (prevSnap == NULL)
+		{
+			continue;
+		}
+
+		const MATRIX *pm = &prevSnap->matrix;
+		const MATRIX *cm = &s_interpCurr.insts[i].matrix;
+		const s32 delta = PS2Interp_Abs32(cm->t[0] - pm->t[0]) +
+		                  PS2Interp_Abs32(cm->t[1] - pm->t[1]) +
+		                  PS2Interp_Abs32(cm->t[2] - pm->t[2]);
+		if (delta >= 1024)
+		{
+			continue;
+		}
+
+		inst->matrix.t[0] = (pm->t[0] + cm->t[0]) >> 1;
+		inst->matrix.t[1] = (pm->t[1] + cm->t[1]) >> 1;
+		inst->matrix.t[2] = (pm->t[2] + cm->t[2]) >> 1;
+		for (int r = 0; r < 3; r++)
+		{
+			inst->matrix.m[r][0] = (s16)(((s32)pm->m[r][0] + (s32)cm->m[r][0]) >> 1);
+			inst->matrix.m[r][1] = (s16)(((s32)pm->m[r][1] + (s32)cm->m[r][1]) >> 1);
+			inst->matrix.m[r][2] = (s16)(((s32)pm->m[r][2] + (s32)cm->m[r][2]) >> 1);
+		}
+		inst->scale.x = (s16)(((s32)prevSnap->scale.x + (s32)s_interpCurr.insts[i].scale.x) >> 1);
+		inst->scale.y = (s16)(((s32)prevSnap->scale.y + (s32)s_interpCurr.insts[i].scale.y) >> 1);
+		inst->scale.z = (s16)(((s32)prevSnap->scale.z + (s32)s_interpCurr.insts[i].scale.z) >> 1);
+	}
+}
+
+static void PS2Interp_RestoreCurr(struct GameTracker *gGT)
+{
+	for (int p = 0; p < s_interpCurr.numPlayers; p++)
+	{
+		gGT->pushBuffer[p].pos = s_interpCurr.camPos[p];
+		gGT->pushBuffer[p].rot = s_interpCurr.camRot[p];
+	}
+	for (int i = 0; i < s_interpCurr.instCount; i++)
+	{
+		struct Instance *inst = s_interpCurr.insts[i].inst;
+		inst->matrix = s_interpCurr.insts[i].matrix;
+		inst->scale = s_interpCurr.insts[i].scale;
+	}
+}
+#endif
+
 #ifdef CTR_NATIVE
 u32 CTR_Main(void)
 #else
@@ -337,7 +513,7 @@ int main(void)
 
 				// elapsed milliseconds per frame, locked 32 here
 				// impacts speed of flag wave during "loading...", but does not impact speed of flying text
-				gGT->elapsedTimeMS = FPS_HALF(32);
+				gGT->elapsedTimeMS = 32;
 
 				// if restarting race
 				if (stage == LOAD_RESTART)
@@ -479,6 +655,24 @@ int main(void)
 				}
 			}
 
+#ifdef CTR_PS2_INTERP60
+			/* Snapshot previous 30 Hz visual state before running 30 Hz game logic */
+			{
+				const int canSnap = (g_loadingStage == LOAD_IDLE) &&
+				                    ((GAME_TRACKER->gameMode1 & (LOADING | PAUSE_ALL | GAME_CUTSCENE | MAIN_MENU)) == 0) &&
+				                    (ptrActiveMenu == 0) &&
+				                    (GAME_TRACKER->level1 != NULL);
+				if (canSnap)
+				{
+					PS2Interp_CaptureSnap(GAME_TRACKER, &s_interpPrev);
+				}
+				else
+				{
+					s_interpPrev.valid = 0;
+				}
+			}
+#endif
+
 			if ((GAME_TRACKER->gameMode1 & LOADING) == 0)
 			{
 #if defined(CTR_NATIVE) && defined(CTR_INTERNAL)
@@ -498,6 +692,45 @@ int main(void)
 			// reset vsync calls between drawsync
 			GAME_TRACKER->vSync_between_drawSync = 0;
 
+#ifdef CTR_PS2_INTERP60
+			{
+				const int canInterp = (g_loadingStage == LOAD_IDLE) &&
+				                      ((GAME_TRACKER->gameMode1 & (LOADING | PAUSE_ALL | GAME_CUTSCENE | MAIN_MENU)) == 0) &&
+				                      (ptrActiveMenu == 0) &&
+				                      (GAME_TRACKER->level1 != NULL) &&
+				                      s_interpPrev.valid &&
+				                      (s_interpPrev.levelID == GAME_TRACKER->levelID);
+				if (canInterp)
+				{
+					g_ps2InterpActive = 1;
+
+					/* Sub-frame A (t = 0.5 midpoint between previous 30 Hz tick and current 30 Hz tick) */
+					PS2Interp_ApplyMidpoint(GAME_TRACKER);
+					g_ps2InterpSubframe = 1;
+					Platform_BeginFrame();
+					MainFrame_RenderFrame(GAME_TRACKER, g_gamepadsPtr);
+					Platform_EndFrame();
+					PS2Interp_RestoreCurr(GAME_TRACKER);
+
+					/* Reset DB for Sub-frame B (exact current 30 Hz tick t = 1.0) */
+					MainFrame_ResetDB(GAME_TRACKER, g_gamepadsPtr);
+					g_ps2InterpSubframe = 0;
+					GAME_TRACKER->vSync_between_drawSync = 0;
+
+					Platform_BeginFrame();
+					MainFrame_RenderFrame(GAME_TRACKER, g_gamepadsPtr);
+					Platform_EndFrame();
+				}
+				else
+				{
+					g_ps2InterpActive = 0;
+					g_ps2InterpSubframe = 0;
+					Platform_BeginFrame();
+					MainFrame_RenderFrame(GAME_TRACKER, g_gamepadsPtr);
+					Platform_EndFrame();
+				}
+			}
+#else
 #ifdef CTR_NATIVE
 			Platform_BeginFrame();
 #endif
@@ -510,6 +743,7 @@ int main(void)
 #endif
 #ifdef CTR_NATIVE
 			Platform_EndFrame();
+#endif
 #endif
 
 			// if mask is talking in Adventure Hub
