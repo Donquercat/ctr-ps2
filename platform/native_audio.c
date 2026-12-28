@@ -2763,23 +2763,16 @@ void NativeAudio_StepVBlank(void)
 	NativeAudio_LockOutput();
 
 #if defined(CTR_PS2)
-	if (s_audio.output.ps2Opened)
 	{
 		s16 renderedFrames[NATIVE_AUDIO_VBLANK_FRAMES * NATIVE_AUDIO_CHANNELS];
-		const int chunkBytes = NATIVE_AUDIO_VBLANK_FRAMES * NATIVE_AUDIO_CHANNELS * (int)sizeof(s16);
-		const int targetQueued = chunkBytes * 3;
-		int chunksPushed = 0;
+		int framesRendered = NativeAudio_RenderFramesNoLock(renderedFrames, NATIVE_AUDIO_VBLANK_FRAMES);
 
-		/* Top up audsrv buffer (up to 3 chunks) so slower frames never underrun/buzz */
-		while ((chunksPushed < 3) && (audsrv_queued() < targetQueued) && (audsrv_available() >= chunkBytes))
+		/* Always advance the SPU/XA mixer every VBlank so XA_State finishes even if
+		 * audsrv is unavailable; do not gate on audsrv_available() which returns 0 when empty! */
+		if (s_audio.output.ps2Opened && (framesRendered > 0))
 		{
-			int framesRendered = NativeAudio_RenderFramesNoLock(renderedFrames, NATIVE_AUDIO_VBLANK_FRAMES);
-			if (framesRendered <= 0)
-			{
-				break;
-			}
-			audsrv_play_audio((const char *)renderedFrames, framesRendered * NATIVE_AUDIO_CHANNELS * (int)sizeof(s16));
-			chunksPushed++;
+			const int chunkBytes = framesRendered * NATIVE_AUDIO_CHANNELS * (int)sizeof(s16);
+			audsrv_play_audio((const char *)renderedFrames, chunkBytes);
 		}
 	}
 #else

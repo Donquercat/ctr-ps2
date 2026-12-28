@@ -41,6 +41,7 @@ global_variable int s_pinnedVramDisplayY = 0;
 global_variable int s_pinnedVramDisplayW = 0;
 global_variable int s_pinnedVramDisplayH = 0;
 global_variable int s_nativeVBlankCount = 0;
+global_variable int s_swapConsumedVSync = 0;
 
 int Platform_Init(const char *title, int width, int height)
 {
@@ -129,6 +130,7 @@ void Platform_EndScene(void)
 		}
 		NativeRenderer_EndGpuFrame();
 		NativeRenderer_SwapWindow();
+		s_swapConsumedVSync = 1;
 		s_pinnedVramDisplayFrames--;
 		if (s_pinnedVramDisplayFrames <= 0)
 		{
@@ -139,6 +141,7 @@ void Platform_EndScene(void)
 
 	NativeRenderer_EndGpuFrame();
 	NativeRenderer_SwapWindow();
+	s_swapConsumedVSync = 1;
 }
 
 void Platform_EndFrame(void)
@@ -222,7 +225,14 @@ int VSync(int mode)
 
 	for (s32 i = 0; i < requestedVBlanks; i++)
 	{
-		PS2Renderer_WaitVSync();
+		if (s_swapConsumedVSync)
+		{
+			s_swapConsumedVSync = 0;
+		}
+		else
+		{
+			PS2Renderer_WaitVSync();
+		}
 		PS2_EmitVBlank();
 	}
 
@@ -238,7 +248,14 @@ void Platform_WaitUntilVBlank(int targetVBlank)
 {
 	while (s_nativeVBlankCount < targetVBlank)
 	{
-		PS2Renderer_WaitVSync();
+		if (s_swapConsumedVSync)
+		{
+			s_swapConsumedVSync = 0;
+		}
+		else
+		{
+			PS2Renderer_WaitVSync();
+		}
 		PS2_EmitVBlank();
 	}
 }
