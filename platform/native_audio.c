@@ -2767,15 +2767,19 @@ void NativeAudio_StepVBlank(void)
 	{
 		s16 renderedFrames[NATIVE_AUDIO_VBLANK_FRAMES * NATIVE_AUDIO_CHANNELS];
 		const int chunkBytes = NATIVE_AUDIO_VBLANK_FRAMES * NATIVE_AUDIO_CHANNELS * (int)sizeof(s16);
+		const int targetQueued = chunkBytes * 3;
+		int chunksPushed = 0;
 
-		// Feed audsrv on each 60 Hz VBlank if ringbuffer has room (non-blocking).
-		if (audsrv_available() >= chunkBytes)
+		/* Top up audsrv buffer (up to 3 chunks) so slower frames never underrun/buzz */
+		while ((chunksPushed < 3) && (audsrv_queued() < targetQueued) && (audsrv_available() >= chunkBytes))
 		{
 			int framesRendered = NativeAudio_RenderFramesNoLock(renderedFrames, NATIVE_AUDIO_VBLANK_FRAMES);
-			if (framesRendered > 0)
+			if (framesRendered <= 0)
 			{
-				audsrv_play_audio((const char *)renderedFrames, framesRendered * NATIVE_AUDIO_CHANNELS * (int)sizeof(s16));
+				break;
 			}
+			audsrv_play_audio((const char *)renderedFrames, framesRendered * NATIVE_AUDIO_CHANNELS * (int)sizeof(s16));
+			chunksPushed++;
 		}
 	}
 #else
