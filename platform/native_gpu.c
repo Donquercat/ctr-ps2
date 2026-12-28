@@ -300,6 +300,13 @@ void MakeLineArray(GrVertex *vertex, VERTTYPE *p0, VERTTYPE *p1)
 		vertex[3].x = vertex[0].x + 1;
 		vertex[3].y = vertex[0].y;
 	} // TODO diagonal line alignment
+#if defined(CTR_PS2)
+	for (int i = 0; i < 4; i++)
+	{
+		vertex[i].x = (s16)(vertex[i].x << 4);
+		vertex[i].y = (s16)(vertex[i].y << 4);
+	}
+#endif
 }
 
 #if defined(CTR_PS2)
@@ -332,18 +339,22 @@ void MakeVertexTriangle(GrVertex *vertex, VERTTYPE *p0, VERTTYPE *p1, VERTTYPE *
 	s16 ofsX, ofsY;
 	DrawEnvOffsetInt(&ofsX, &ofsY);
 
-	vertex[0].x = (s16)(p0[0] + ofsX);
-	vertex[0].y = (s16)(p0[1] + ofsY);
+	const u8 sp0 = PS2Subpix_Load(p0);
+	const u8 sp1 = PS2Subpix_Load(p1);
+	const u8 sp2 = PS2Subpix_Load(p2);
+
+	vertex[0].x = (s16)(((s32)(p0[0] + ofsX) << 4) + (s32)(sp0 & 0xFu));
+	vertex[0].y = (s16)(((s32)(p0[1] + ofsY) << 4) + (s32)(sp0 >> 4));
 	vertex[0].tcx = 0;
 	vertex[0].tcy = 0;
 
-	vertex[1].x = (s16)(p1[0] + ofsX);
-	vertex[1].y = (s16)(p1[1] + ofsY);
+	vertex[1].x = (s16)(((s32)(p1[0] + ofsX) << 4) + (s32)(sp1 & 0xFu));
+	vertex[1].y = (s16)(((s32)(p1[1] + ofsY) << 4) + (s32)(sp1 >> 4));
 	vertex[1].tcx = 0;
 	vertex[1].tcy = 0;
 
-	vertex[2].x = (s16)(p2[0] + ofsX);
-	vertex[2].y = (s16)(p2[1] + ofsY);
+	vertex[2].x = (s16)(((s32)(p2[0] + ofsX) << 4) + (s32)(sp2 & 0xFu));
+	vertex[2].y = (s16)(((s32)(p2[1] + ofsY) << 4) + (s32)(sp2 >> 4));
 	vertex[2].tcx = 0;
 	vertex[2].tcy = 0;
 #else
@@ -378,23 +389,28 @@ void MakeVertexQuad(GrVertex *vertex, VERTTYPE *p0, VERTTYPE *p1, VERTTYPE *p2, 
 	s16 ofsX, ofsY;
 	DrawEnvOffsetInt(&ofsX, &ofsY);
 
-	vertex[0].x = (s16)(p0[0] + ofsX);
-	vertex[0].y = (s16)(p0[1] + ofsY);
+	const u8 sp0 = PS2Subpix_Load(p0);
+	const u8 sp1 = PS2Subpix_Load(p1);
+	const u8 sp2 = PS2Subpix_Load(p2);
+	const u8 sp3 = PS2Subpix_Load(p3);
+
+	vertex[0].x = (s16)(((s32)(p0[0] + ofsX) << 4) + (s32)(sp0 & 0xFu));
+	vertex[0].y = (s16)(((s32)(p0[1] + ofsY) << 4) + (s32)(sp0 >> 4));
 	vertex[0].tcx = 0;
 	vertex[0].tcy = 0;
 
-	vertex[1].x = (s16)(p1[0] + ofsX);
-	vertex[1].y = (s16)(p1[1] + ofsY);
+	vertex[1].x = (s16)(((s32)(p1[0] + ofsX) << 4) + (s32)(sp1 & 0xFu));
+	vertex[1].y = (s16)(((s32)(p1[1] + ofsY) << 4) + (s32)(sp1 >> 4));
 	vertex[1].tcx = 0;
 	vertex[1].tcy = 0;
 
-	vertex[2].x = (s16)(p2[0] + ofsX);
-	vertex[2].y = (s16)(p2[1] + ofsY);
+	vertex[2].x = (s16)(((s32)(p2[0] + ofsX) << 4) + (s32)(sp2 & 0xFu));
+	vertex[2].y = (s16)(((s32)(p2[1] + ofsY) << 4) + (s32)(sp2 >> 4));
 	vertex[2].tcx = 0;
 	vertex[2].tcy = 0;
 
-	vertex[3].x = (s16)(p3[0] + ofsX);
-	vertex[3].y = (s16)(p3[1] + ofsY);
+	vertex[3].x = (s16)(((s32)(p3[0] + ofsX) << 4) + (s32)(sp3 & 0xFu));
+	vertex[3].y = (s16)(((s32)(p3[1] + ofsY) << 4) + (s32)(sp3 >> 4));
 	vertex[3].tcx = 0;
 	vertex[3].tcy = 0;
 #else
@@ -429,8 +445,10 @@ void MakeVertexRect(GrVertex *vertex, VERTTYPE *p0, s16 w, s16 h)
 	s16 ofsX, ofsY;
 	DrawEnvOffsetInt(&ofsX, &ofsY);
 
-	s16 x0 = (s16)(p0[0] + ofsX);
-	s16 y0 = (s16)(p0[1] + ofsY);
+	s16 x0 = (s16)((p0[0] + ofsX) << 4);
+	s16 y0 = (s16)((p0[1] + ofsY) << 4);
+	s16 x1 = (s16)((p0[0] + ofsX + w) << 4);
+	s16 y1 = (s16)((p0[1] + ofsY + h) << 4);
 
 	vertex[0].x = x0;
 	vertex[0].y = y0;
@@ -438,16 +456,16 @@ void MakeVertexRect(GrVertex *vertex, VERTTYPE *p0, s16 w, s16 h)
 	vertex[0].tcy = 0;
 
 	vertex[1].x = x0;
-	vertex[1].y = (s16)(y0 + h);
+	vertex[1].y = y1;
 	vertex[1].tcx = 0;
 	vertex[1].tcy = 0;
 
-	vertex[2].x = (s16)(x0 + w);
-	vertex[2].y = (s16)(y0 + h);
+	vertex[2].x = x1;
+	vertex[2].y = y1;
 	vertex[2].tcx = 0;
 	vertex[2].tcy = 0;
 
-	vertex[3].x = (s16)(x0 + w);
+	vertex[3].x = x1;
 	vertex[3].y = y0;
 	vertex[3].tcx = 0;
 	vertex[3].tcy = 0;
@@ -1021,7 +1039,7 @@ internal void AddSplit(bool semiTrans, bool textured, bool framebufferFeedback)
 
 	// FIXME: compare drawing environment too?
 #if defined(CTR_PS2)
-	const bool canMergeSemi = (!psxTexturedSemiTrans) || ((blendMode == BM_AVERAGE) && (texFormat != TF_16_BIT));
+	const bool canMergeSemi = (!psxTexturedSemiTrans) || (texFormat != TF_16_BIT);
 	if (canMergeSemi && curSplit->blendMode == blendMode && curSplit->texFormat == texFormat && curSplit->textureId == textureId &&
 #else
 	if (!psxTexturedSemiTrans && curSplit->blendMode == blendMode && curSplit->texFormat == texFormat && curSplit->textureId == textureId &&

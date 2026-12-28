@@ -55,12 +55,18 @@ static void RenderBucket_LoadPrimRTPS(struct RenderBucketDrawContext *ctx, int r
 	{
 		u32 sxy0 = MFC2(12);
 		u32 sz1 = MFC2(17);
+#if defined(CTR_PS2)
+		u8 sp0 = g_ps2GteSubpix[0];
+#endif
 
 		// NOTE(aalhendi): Source-backs DrawFunc_Normal's bit30 continuation
 		// sequence at 0x8006a680-0x8006a690: copy SXY0/SZ1 into the RTPS FIFO
 		// before projecting the new vertex.
 		MTC2(sxy0, 13);
 		MTC2(sz1, 18);
+#if defined(CTR_PS2)
+		g_ps2GteSubpix[1] = sp0;
+#endif
 	}
 
 	MTC2(ctx->tempPacked[3].xy, 0);

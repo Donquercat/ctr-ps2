@@ -1,6 +1,17 @@
 // NOTE(aalhendi): One packet body; owners supply only their two finish paths.
 #ifndef CTR_NATIVE
 #define NORMAL_STORE_GTE(base, offset, reg) __asm__ volatile("swc2 $" CTR_GTE_STRINGIFY(reg) ",%1(%0)" : : "r"(base), "I"(offset) : "memory")
+#elif defined(CTR_PS2)
+#define NORMAL_STORE_GTE(base, offset, reg)                          \
+	do                                                               \
+	{                                                                \
+		u8 *_rbDst = (u8 *)(base) + (offset);                        \
+		CTR_WriteU32AlignedLE(_rbDst, MFC2(reg));                    \
+		if ((reg) >= 12 && (reg) <= 14)                              \
+		{                                                            \
+			PS2Subpix_Store(_rbDst, g_ps2GteSubpix[(reg) - 12]);     \
+		}                                                            \
+	} while (0)
 #else
 #define NORMAL_STORE_GTE(base, offset, reg) CTR_WriteU32AlignedLE((u8 *)(base) + (offset), MFC2(reg))
 #endif

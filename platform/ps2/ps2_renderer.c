@@ -147,8 +147,8 @@ static int s_offscreen = 0;
 
 static float s_scaleX = (float)PS2_SCREEN_WIDTH / 512.0f;
 static float s_scaleY = (float)PS2_SCREEN_HEIGHT / 216.0f;
-static s32 s_scaleXFix = (s32)(((s64)PS2_SCREEN_WIDTH << 16) / 512);
-static s32 s_scaleYFix = (s32)(((s64)PS2_SCREEN_HEIGHT << 16) / 216);
+static s32 s_scaleXFix = (s32)((((s64)PS2_SCREEN_WIDTH << 14) + 256) / 512);
+static s32 s_scaleYFix = (s32)((((s64)PS2_SCREEN_HEIGHT << 14) + 108) / 216);
 static int s_projW = 512;
 static int s_projH = 216;
 
@@ -946,6 +946,13 @@ void NativeRenderer_BeginScene(void)
 
 void NativeRenderer_EndScene(void)
 {
+	/* Advance sub-pixel precision table generation AFTER all DrawOTag/ParsePrimitives for this frame finish */
+	g_ps2SubpixFrameGen++;
+	if (g_ps2SubpixFrameGen == 0)
+	{
+		memset(g_ps2SubpixGen, 0, sizeof(g_ps2SubpixGen));
+		g_ps2SubpixFrameGen = 1;
+	}
 }
 
 void NativeRenderer_EndGpuFrame(void)
@@ -1141,7 +1148,14 @@ void NativeRenderer_ClearVRAM(int x, int y, int w, int h, u8 r, u8 g, u8 b)
 		}
 	}
 
-	PS2Renderer_MarkVRAMDirty(x, y, w, h);
+	/* Per-frame sky/background FILL packets only clear the PS1 display buffers
+	 * (x=0..511, y=0..215 or y=296..511) and never touch game textures packed in
+	 * the y=216..295 strip or x=512..1023. Skip marking TPages dirty for those
+	 * screen clears so 2-5 TPages aren't re-DMA'd every frame (even while paused!). */
+	if (!((x == 0) && (w <= 512) && (h <= 216) && ((y == 0) || (y == 0x128))))
+	{
+		PS2Renderer_MarkVRAMDirty(x, y, w, h);
+	}
 }
 
 void NativeRenderer_CopyVRAM(u16 *src, int x, int y, int w, int h, int dstX, int dstY)
@@ -1319,8 +1333,8 @@ void NativeRenderer_SetProjection(const RECT16 *drawRect, const DISPENV *display
 	s_projH = newH;
 	s_scaleX = (float)PS2_SCREEN_WIDTH / (float)s_projW;
 	s_scaleY = (float)PS2_SCREEN_HEIGHT / (float)s_projH;
-	s_scaleXFix = (s32)((((s64)PS2_SCREEN_WIDTH << 16) + (s_projW >> 1)) / s_projW);
-	s_scaleYFix = (s32)((((s64)PS2_SCREEN_HEIGHT << 16) + (s_projH >> 1)) / s_projH);
+	s_scaleXFix = (s32)((((s64)PS2_SCREEN_WIDTH << 14) + (s_projW >> 1)) / s_projW);
+	s_scaleYFix = (s32)((((s64)PS2_SCREEN_HEIGHT << 14) + (s_projH >> 1)) / s_projH);
 }
 
 void NativeRenderer_SetupClipMode(const RECT16 *clipRect, const DISPENV *displayEnv, int enable)
@@ -1455,8 +1469,8 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 			const GrVertex *v = &s_vertexPtr[startVertex + t * 3];
 			for (int i = 0; i < numVerts; i++, v++)
 			{
-				int ix = (((s32)v->x * sxFix) >> 12) + offX;
-				int iy = (((s32)v->y * syFix) >> 12) + offY;
+				int ix = (((s32)v->x * sxFix) >> 14) + offX;
+				int iy = (((s32)v->y * syFix) >> 14) + offY;
 				*p_data++ = GS_SETREG_RGBAQ(v->r, v->g, v->b, 0x80, 0x00);
 				*p_data++ = GS_SETREG_XYZ2(ix, iy, 0);
 			}
@@ -1541,8 +1555,8 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 			const GrVertex *v = &s_vertexPtr[startVertex + t * 3];
 			for (int i = 0; i < numVerts; i++, v++)
 			{
-				int ix = (((s32)v->x * sxFix) >> 12) + offX;
-				int iy = (((s32)v->y * syFix) >> 12) + offY;
+				int ix = (((s32)v->x * sxFix) >> 14) + offX;
+				int iy = (((s32)v->y * syFix) >> 14) + offY;
 				int iu = ((int)v->u << 4) + ((int)v->tcx << 3);
 				int iv = ((int)v->v << 4) + ((int)v->tcy << 3);
 				if (iu < 0) iu = 0;

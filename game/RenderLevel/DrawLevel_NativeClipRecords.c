@@ -179,6 +179,11 @@ static void DrawLevelOvr1P_WriteClipRecordGT3(POLY_GT3 *poly, const struct DrawL
 	CtrGpu_WriteColorCode(&poly->r2, DrawLevelOvr1P_GetClipRecordColorCode(&emit[2], 0));
 	CtrGpu_WritePackedXY(&poly->x2, DrawLevelOvr1P_PackProjectedSxy(&emit[2]));
 	CtrGpu_WritePackedUVWord(&poly->u2, uv2);
+#if defined(CTR_PS2)
+	PS2Subpix_Store(&poly->x0, PS2Subpix_Load(&emit[0].posScreen[0]));
+	PS2Subpix_Store(&poly->x1, PS2Subpix_Load(&emit[1].posScreen[0]));
+	PS2Subpix_Store(&poly->x2, PS2Subpix_Load(&emit[2].posScreen[0]));
+#endif
 }
 
 static void DrawLevelOvr1P_WriteClipRecordGT4(POLY_GT4 *poly, const struct DrawLevelOvr1PScratchVertex *emit, u32 code, u32 uv0, u32 uv1, u32 uv2)
@@ -187,6 +192,9 @@ static void DrawLevelOvr1P_WriteClipRecordGT4(POLY_GT4 *poly, const struct DrawL
 	CtrGpu_WriteColorCode(&poly->r3, DrawLevelOvr1P_GetClipRecordColorCode(&emit[3], 0));
 	CtrGpu_WritePackedXY(&poly->x3, DrawLevelOvr1P_PackProjectedSxy(&emit[3]));
 	CtrGpu_WritePackedUVWord(&poly->u3, DrawLevelOvr1P_GetClipRecordSignedUvWord(&emit[3]));
+#if defined(CTR_PS2)
+	PS2Subpix_Store(&poly->x3, PS2Subpix_Load(&emit[3].posScreen[0]));
+#endif
 }
 
 static void DrawLevelOvr1P_SetClipRecordSourceDelta(struct DrawLevelOvr1PScratchVertex *projected, s16 delta)

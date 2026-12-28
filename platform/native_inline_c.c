@@ -86,10 +86,26 @@ void MTC2(u32 value, s32 reg)
 {
 	switch (reg)
 	{
+#if defined(CTR_PS2)
+	case 12:
+		g_ps2GteSubpix[0] = 0;
+		break;
+	case 13:
+		g_ps2GteSubpix[1] = 0;
+		break;
+	case 14:
+		g_ps2GteSubpix[2] = 0;
+		break;
+#endif
 	case 15:
 		C2_SXY0 = C2_SXY1;
 		C2_SXY1 = C2_SXY2;
 		C2_SXY2 = value;
+#if defined(CTR_PS2)
+		g_ps2GteSubpix[0] = g_ps2GteSubpix[1];
+		g_ps2GteSubpix[1] = g_ps2GteSubpix[2];
+		g_ps2GteSubpix[2] = 0;
+#endif
 		break;
 
 	case 28:
@@ -113,10 +129,26 @@ void MTC2_S(s32 value, s32 reg)
 {
 	switch (reg)
 	{
+#if defined(CTR_PS2)
+	case 12:
+		g_ps2GteSubpix[0] = 0;
+		break;
+	case 13:
+		g_ps2GteSubpix[1] = 0;
+		break;
+	case 14:
+		g_ps2GteSubpix[2] = 0;
+		break;
+#endif
 	case 15:
 		C2_SXY0 = C2_SXY1;
 		C2_SXY1 = C2_SXY2;
 		C2_SXY2 = value;
+#if defined(CTR_PS2)
+		g_ps2GteSubpix[0] = g_ps2GteSubpix[1];
+		g_ps2GteSubpix[1] = g_ps2GteSubpix[2];
+		g_ps2GteSubpix[2] = 0;
+#endif
 		break;
 
 	case 28:

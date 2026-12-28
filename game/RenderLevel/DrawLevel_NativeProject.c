@@ -612,6 +612,11 @@ static void DrawLevelOvr1P_WriteProjectedGT3(POLY_GT3 *poly, const struct DrawLe
 	CtrGpu_WriteColorCode(&poly->r2, DrawLevelOvr1P_GetProjectedColorCode(&projected[indices[2]], 0));
 	CtrGpu_WritePackedXY(&poly->x2, DrawLevelOvr1P_PackProjectedSxy(&projected[indices[2]]));
 	CtrGpu_WritePackedUVWord(&poly->u2, uv2);
+#if defined(CTR_PS2)
+	PS2Subpix_Store(&poly->x0, PS2Subpix_Load(&projected[indices[0]].posScreen[0]));
+	PS2Subpix_Store(&poly->x1, PS2Subpix_Load(&projected[indices[1]].posScreen[0]));
+	PS2Subpix_Store(&poly->x2, PS2Subpix_Load(&projected[indices[2]].posScreen[0]));
+#endif
 }
 
 static void DrawLevelOvr1P_WriteProjectedGT4(POLY_GT4 *poly, const struct DrawLevelOvr1PScratchVertex *projected, const int *indices, u32 code, u32 uv0,
@@ -621,6 +626,9 @@ static void DrawLevelOvr1P_WriteProjectedGT4(POLY_GT4 *poly, const struct DrawLe
 	CtrGpu_WriteColorCode(&poly->r3, DrawLevelOvr1P_GetProjectedColorCode(&projected[indices[3]], 0));
 	CtrGpu_WritePackedXY(&poly->x3, DrawLevelOvr1P_PackProjectedSxy(&projected[indices[3]]));
 	CtrGpu_WritePackedUVWord(&poly->u3, uv2 >> 16);
+#if defined(CTR_PS2)
+	PS2Subpix_Store(&poly->x3, PS2Subpix_Load(&projected[indices[3]].posScreen[0]));
+#endif
 }
 
 static u32 DrawLevelOvr1P_SelectRawPrimitiveCode(u32 uv1Word, u32 semiTransCode, u32 opaqueCode)

@@ -35,6 +35,14 @@ GTERegisters gteRegs;
 #define CV2(n)        (n < 3 ? gteRegs.CP2C.p[(n << 3) + 6].sd : 0)
 #define CV3(n)        (n < 3 ? gteRegs.CP2C.p[(n << 3) + 7].sd : 0)
 
+#if defined(CTR_PS2)
+/* Native PS2 sub-pixel precision (PGXP-style 1/16th PS1 pixel) to eliminate vertex wobble at 640x480 */
+u8 g_ps2GteSubpix[3] = {0, 0, 0};
+u8 g_ps2SubpixVal[65536];
+u16 g_ps2SubpixGen[65536];
+u16 g_ps2SubpixFrameGen = 1;
+#endif
+
 global_variable int m_sf;
 global_variable s64 m_mac0;
 global_variable s64 m_mac3;
@@ -351,10 +359,7 @@ void GTE_FastRTPT_SF1_LM0(void)
 	const s64 tx = (s64)C2_TRX << 12;
 	const s64 ty = (s64)C2_TRY << 12;
 	const s64 tz = (s64)C2_TRZ << 12;
-	const u32 hVal = (u32)C2_H;
-#if defined(CTR_PS2)
-	const float fH = (float)(hVal << 16);
-#endif
+	const u16 hVal = C2_H;
 	const s64 ofx = (s64)C2_OFX;
 	const s64 ofy = (s64)C2_OFY;
 	u32 flag = 0;
@@ -366,9 +371,6 @@ void GTE_FastRTPT_SF1_LM0(void)
 	u32 sxyOut[3];
 	int h_over_sz3 = 0;
 
-#if defined(__GNUC__)
-#pragma GCC unroll 3
-#endif
 	for (int v = 0; v < 3; v++)
 	{
 		const s32 vx = gteRegs.CP2D.p[v << 1].sw.l;
@@ -398,35 +400,36 @@ void GTE_FastRTPT_SF1_LM0(void)
 		s32 szTmp = mac3;
 		if (szTmp > 0xffff) { flag |= (1u << 31) | (1u << 18); szTmp = 0xffff; }
 		else if (szTmp < 0) { flag |= (1u << 31) | (1u << 18); szTmp = 0; }
-		const u32 szCur = (u32)szTmp;
-		szArr[v] = (u16)szCur;
+		const u16 szCur = (u16)szTmp;
+		szArr[v] = szCur;
 
-#if defined(CTR_PS2)
-		if (hVal >= (szCur << 1))
-		{
-			flag |= (1u << 31) | (1u << 17);
-			h_over_sz3 = 0x1ffff;
-		}
-		else
-		{
-			u32 divRes = (u32)(fH / (float)szCur + 0.5f);
-			if (divRes > 0x1ffffu) divRes = 0x1ffffu;
-			h_over_sz3 = (int)divRes;
-		}
-#else
-		u32 divRes = gte_divide((u16)hVal, (u16)szCur);
+		u32 divRes = gte_divide(hVal, szCur);
 		if (divRes == 0xffffffffu) { flag |= (1u << 31) | (1u << 17); divRes = 0x1ffffu; }
 		else if (divRes > 0x1ffffu) { divRes = 0x1ffffu; }
 		h_over_sz3 = (int)divRes;
-#endif
 
-		s32 sx = (s32)((ofx + (s64)ir1 * h_over_sz3) >> 16);
+		const s64 fx = ofx + (s64)ir1 * h_over_sz3;
+		s32 sx = (s32)(fx >> 16);
+#if defined(CTR_PS2)
+		u8 subX = (u8)((fx >> 12) & 0xFu);
+		if (sx > 0x3ff) { flag |= (1u << 31) | (1u << 14); sx = 0x3ff; subX = 0; }
+		else if (sx < -0x400) { flag |= (1u << 31) | (1u << 14); sx = -0x400; subX = 0; }
+#else
 		if (sx > 0x3ff) { flag |= (1u << 31) | (1u << 14); sx = 0x3ff; }
 		else if (sx < -0x400) { flag |= (1u << 31) | (1u << 14); sx = -0x400; }
+#endif
 
-		s32 sy = (s32)((ofy + (s64)ir2 * h_over_sz3) >> 16);
+		const s64 fy = ofy + (s64)ir2 * h_over_sz3;
+		s32 sy = (s32)(fy >> 16);
+#if defined(CTR_PS2)
+		u8 subY = (u8)((fy >> 12) & 0xFu);
+		if (sy > 0x3ff) { flag |= (1u << 31) | (1u << 13); sy = 0x3ff; subY = 0; }
+		else if (sy < -0x400) { flag |= (1u << 31) | (1u << 13); sy = -0x400; subY = 0; }
+		g_ps2GteSubpix[v] = subX | (u8)(subY << 4);
+#else
 		if (sy > 0x3ff) { flag |= (1u << 31) | (1u << 13); sy = 0x3ff; }
 		else if (sy < -0x400) { flag |= (1u << 31) | (1u << 13); sy = -0x400; }
+#endif
 
 		sxyOut[v] = ((u32)(u16)(s16)sx) | (((u32)(u16)(s16)sy) << 16);
 	}
@@ -488,40 +491,41 @@ void GTE_FastRTPS_SF1_LM0(void)
 	s32 szTmp = mac3;
 	if (szTmp > 0xffff) { flag |= (1u << 31) | (1u << 18); szTmp = 0xffff; }
 	else if (szTmp < 0) { flag |= (1u << 31) | (1u << 18); szTmp = 0; }
-	const u32 szCur = (u32)szTmp;
+	const u16 szCur = (u16)szTmp;
 	C2_SZ0 = C2_SZ1;
 	C2_SZ1 = C2_SZ2;
 	C2_SZ2 = C2_SZ3;
-	C2_SZ3 = (u16)szCur;
+	C2_SZ3 = szCur;
 
-	int h_over_sz3;
-#if defined(CTR_PS2)
-	const u32 hVal = (u32)C2_H;
-	if (hVal >= (szCur << 1))
-	{
-		flag |= (1u << 31) | (1u << 17);
-		h_over_sz3 = 0x1ffff;
-	}
-	else
-	{
-		u32 divRes = (u32)((float)(hVal << 16) / (float)szCur + 0.5f);
-		if (divRes > 0x1ffffu) divRes = 0x1ffffu;
-		h_over_sz3 = (int)divRes;
-	}
-#else
-	u32 divRes = gte_divide(C2_H, (u16)szCur);
+	u32 divRes = gte_divide(C2_H, szCur);
 	if (divRes == 0xffffffffu) { flag |= (1u << 31) | (1u << 17); divRes = 0x1ffffu; }
 	else if (divRes > 0x1ffffu) { divRes = 0x1ffffu; }
-	h_over_sz3 = (int)divRes;
-#endif
+	const int h_over_sz3 = (int)divRes;
 
-	s32 sx = (s32)(((s64)C2_OFX + (s64)ir1 * h_over_sz3) >> 16);
+	const s64 fx = (s64)C2_OFX + (s64)ir1 * h_over_sz3;
+	s32 sx = (s32)(fx >> 16);
+#if defined(CTR_PS2)
+	u8 subX = (u8)((fx >> 12) & 0xFu);
+	if (sx > 0x3ff) { flag |= (1u << 31) | (1u << 14); sx = 0x3ff; subX = 0; }
+	else if (sx < -0x400) { flag |= (1u << 31) | (1u << 14); sx = -0x400; subX = 0; }
+#else
 	if (sx > 0x3ff) { flag |= (1u << 31) | (1u << 14); sx = 0x3ff; }
 	else if (sx < -0x400) { flag |= (1u << 31) | (1u << 14); sx = -0x400; }
+#endif
 
-	s32 sy = (s32)(((s64)C2_OFY + (s64)ir2 * h_over_sz3) >> 16);
+	const s64 fy = (s64)C2_OFY + (s64)ir2 * h_over_sz3;
+	s32 sy = (s32)(fy >> 16);
+#if defined(CTR_PS2)
+	u8 subY = (u8)((fy >> 12) & 0xFu);
+	if (sy > 0x3ff) { flag |= (1u << 31) | (1u << 13); sy = 0x3ff; subY = 0; }
+	else if (sy < -0x400) { flag |= (1u << 31) | (1u << 13); sy = -0x400; subY = 0; }
+	g_ps2GteSubpix[0] = g_ps2GteSubpix[1];
+	g_ps2GteSubpix[1] = g_ps2GteSubpix[2];
+	g_ps2GteSubpix[2] = subX | (u8)(subY << 4);
+#else
 	if (sy > 0x3ff) { flag |= (1u << 31) | (1u << 13); sy = 0x3ff; }
 	else if (sy < -0x400) { flag |= (1u << 31) | (1u << 13); sy = -0x400; }
+#endif
 
 	C2_SXY0 = C2_SXY1;
 	C2_SXY1 = C2_SXY2;

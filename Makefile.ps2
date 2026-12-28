@@ -15,6 +15,7 @@ EE_CFLAGS := -std=gnu17 -O3 -DNDEBUG -fomit-frame-pointer -fno-strict-aliasing -
 	-Wno-missing-braces -Wno-switch
 
 PS2_INTERP60 ?= 1
+PS2_480P ?= 1
 
 ifeq ($(PS2_INTERP60),1)
 EE_CFLAGS += -DCTR_PS2_INTERP60

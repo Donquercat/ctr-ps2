@@ -922,6 +922,9 @@ static void DrawLevelOvr1P_CopyProjectedScreenDepth(struct DrawLevelOvr1PScratch
 	dst->depth = src->depth;
 	dst->clipNear = src->clipNear;
 	dst->clipHalfNear = src->clipHalfNear;
+#if defined(CTR_PS2)
+	PS2Subpix_Store(&dst->posScreen[0], PS2Subpix_Load(&src->posScreen[0]));
+#endif
 }
 
 static void DrawLevelOvr1P_SetProjectedDepth(struct DrawLevelOvr1PScratchVertex *projected, u32 depth, int writeClipBytes)
