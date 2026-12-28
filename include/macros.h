@@ -61,7 +61,11 @@ CTR_STATIC_ASSERT(sizeof(void *) == 4);
 
 static inline u16 CTR_ReadU16LE(const void *src)
 {
-#ifdef CTR_NATIVE
+#if defined(CTR_PS2)
+	u16 v;
+	__builtin_memcpy(&v, src, sizeof(v));
+	return v;
+#elif defined(CTR_NATIVE)
 	const u8 *bytes = (const u8 *)src;
 
 	return (u16)((u16)bytes[0] | ((u16)bytes[1] << 8));
@@ -81,7 +85,11 @@ static inline s16 CTR_ReadS16LE(const void *src)
 
 static inline u32 CTR_ReadU32LE(const void *src)
 {
-#ifdef CTR_NATIVE
+#if defined(CTR_PS2)
+	u32 v;
+	__builtin_memcpy(&v, src, sizeof(v));
+	return v;
+#elif defined(CTR_NATIVE)
 	const u8 *bytes = (const u8 *)src;
 
 	return (u32)bytes[0] | ((u32)bytes[1] << 8) | ((u32)bytes[2] << 16) | ((u32)bytes[3] << 24);
@@ -92,7 +100,9 @@ static inline u32 CTR_ReadU32LE(const void *src)
 
 static inline u32 CTR_ReadU32AlignedLE(const void *src)
 {
-#ifdef CTR_NATIVE
+#if defined(CTR_PS2)
+	return *(const u32 *)src;
+#elif defined(CTR_NATIVE)
 	return CTR_ReadU32LE(src);
 #else
 	return *(const u32 *)src;
@@ -101,7 +111,9 @@ static inline u32 CTR_ReadU32AlignedLE(const void *src)
 
 static inline u16 CTR_ReadU16AlignedLE(const void *src)
 {
-#ifdef CTR_NATIVE
+#if defined(CTR_PS2)
+	return *(const u16 *)src;
+#elif defined(CTR_NATIVE)
 	return CTR_ReadU16LE(src);
 #else
 	return *(const u16 *)src;
@@ -110,25 +122,35 @@ static inline u16 CTR_ReadU16AlignedLE(const void *src)
 
 static inline void CTR_WriteU16LE(void *dst, u16 value)
 {
+#if defined(CTR_PS2)
+	__builtin_memcpy(dst, &value, sizeof(value));
+#else
 	u8 *bytes = (u8 *)dst;
 
 	bytes[0] = (u8)value;
 	bytes[1] = (u8)(value >> 8);
+#endif
 }
 
 static inline void CTR_WriteU32LE(void *dst, u32 value)
 {
+#if defined(CTR_PS2)
+	__builtin_memcpy(dst, &value, sizeof(value));
+#else
 	u8 *bytes = (u8 *)dst;
 
 	bytes[0] = (u8)value;
 	bytes[1] = (u8)(value >> 8);
 	bytes[2] = (u8)(value >> 16);
 	bytes[3] = (u8)(value >> 24);
+#endif
 }
 
 static inline void CTR_WriteU32AlignedLE(void *dst, u32 value)
 {
-#ifdef CTR_NATIVE
+#if defined(CTR_PS2)
+	*(u32 *)dst = value;
+#elif defined(CTR_NATIVE)
 	CTR_WriteU32LE(dst, value);
 #else
 	*(u32 *)dst = value;

@@ -51,7 +51,9 @@ static inline b32 CtrGpu_IsCurrentOTRange(const struct DB *db, const u32 *start,
 
 static inline void CtrGpu_WriteColorCode(u8 *r, u32 colorCode)
 {
-#ifdef CTR_NATIVE
+#if defined(CTR_PS2)
+	__builtin_memcpy(r, &colorCode, sizeof(colorCode));
+#elif defined(CTR_NATIVE)
 	r[0] = (u8)colorCode;
 	r[1] = (u8)(colorCode >> 8);
 	r[2] = (u8)(colorCode >> 16);
@@ -63,7 +65,9 @@ static inline void CtrGpu_WriteColorCode(u8 *r, u32 colorCode)
 
 static inline void CtrGpu_WritePackedXY(VERTTYPE *x, u32 xy)
 {
-#ifdef CTR_NATIVE
+#if defined(CTR_PS2)
+	__builtin_memcpy(x, &xy, sizeof(xy));
+#elif defined(CTR_NATIVE)
 	x[0] = (VERTTYPE)xy;
 	x[1] = (VERTTYPE)(xy >> 16);
 #else
@@ -73,7 +77,9 @@ static inline void CtrGpu_WritePackedXY(VERTTYPE *x, u32 xy)
 
 static inline void CtrGpu_WritePackedUV(u8 *u, u16 uv)
 {
-#ifdef CTR_NATIVE
+#if defined(CTR_PS2)
+	__builtin_memcpy(u, &uv, sizeof(uv));
+#elif defined(CTR_NATIVE)
 	u[0] = (u8)uv;
 	u[1] = (u8)(uv >> 8);
 #else
@@ -83,7 +89,9 @@ static inline void CtrGpu_WritePackedUV(u8 *u, u16 uv)
 
 static inline void CtrGpu_WritePackedUVWord(u8 *u, u32 uvTpage)
 {
-#ifdef CTR_NATIVE
+#if defined(CTR_PS2)
+	__builtin_memcpy(u, &uvTpage, sizeof(uvTpage));
+#elif defined(CTR_NATIVE)
 	u[0] = (u8)uvTpage;
 	u[1] = (u8)(uvTpage >> 8);
 	u[2] = (u8)(uvTpage >> 16);

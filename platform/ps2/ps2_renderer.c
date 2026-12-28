@@ -69,7 +69,8 @@ typedef struct
 	u32 vramAddr;    /* GS eDRAM byte address (256 B or 1 KiB slot) */
 	s16 clut;        /* PS1 CLUT word, or -1 if unused */
 	u8 texFormat;    /* TF_4_BIT or TF_8_BIT */
-	u8 semiPass;     /* 0 = normal, 1 = opaque-only, 2 = STP-only */
+	u8 semiPass;     /* 0 = normal, 1 = opaque-only, 2 = STP-only, 3 = single-pass BM_AVERAGE */
+	u8 stpFlags;     /* bit 0 = has opaque non-zero texels, bit 1 = has STP texels */
 	u32 gen;         /* Snapshot of s_clutZoneGen[clutY] */
 	u32 lastUsed;
 	u32 queuedBatch; /* GIF batch ID when last referenced in unflushed queue */
@@ -97,11 +98,11 @@ static PS2TPageSlot s_tpage4Cache[PS2_TPAGE_COUNT];
 static PS2TPageSlot s_tpage8Cache[PS2_TPAGE8_CACHE_SLOTS];
 static PS2TPageSlot s_tpage16Slot;
 /* 512 4-bit CLUT slots (128 KiB) + 128 8-bit CLUT slots (128 KiB) -> zero race thrashing!
- * Direct O(1) lookup tables [semiPass 0..2][clut 0..32767] avoid linear-probe clustering! */
+ * Direct O(1) lookup tables [semiPass 0..3][clut 0..32767] avoid linear-probe clustering! */
 static PS2ClutSlot s_clut4Cache[PS2_CLUT4_CACHE_SLOTS];
 static PS2ClutSlot s_clut8Cache[PS2_CLUT8_CACHE_SLOTS];
-static s16 s_clut4Map[3][32768];
-static s16 s_clut8Map[3][32768];
+static s16 s_clut4Map[4][32768];
+static s16 s_clut8Map[4][32768];
 static u32 s_clut4EvictCursor = 0;
 static u32 s_clut8EvictCursor = 0;
 static u32 s_lruTick = 1;
@@ -123,7 +124,7 @@ static RECT16 s_lastClipRect;
 static RECT16 s_lastClipDisp;
 static int s_lastEnableBlend = -1;
 static int s_lastAlphaCutout = -1;
-static BlendMode s_lastBlendMode = (BlendMode)-1;
+static u64 s_lastAlphaReg = ~0ULL;
 static u64 s_lastPrimReg = ~0ULL;
 static u64 s_lastTex0Reg = ~0ULL;
 static u32 s_lastBoundClutAddr = 0xffffffffu;
@@ -212,8 +213,9 @@ internal u32 PS2Renderer_PSX15ToGS32(u16 c, int semiPass)
 	u32 r = (c & 0x1fu) << 3;
 	u32 g = ((c >> 5) & 0x1fu) << 3;
 	u32 b = ((c >> 10) & 0x1fu) << 3;
-	/* GS alpha 0x80 = 1.0 */
-	return r | (g << 8) | (b << 16) | (0x80u << 24);
+	/* semiPass == 3 (single-pass BM_AVERAGE): STP=1 -> alpha 0x40 (50/50), STP=0 -> alpha 0x80 (opaque!) */
+	u32 a = ((semiPass == 3) && (stp != 0)) ? 0x40u : 0x80u;
+	return r | (g << 8) | (b << 16) | (a << 24);
 }
 
 internal void PS2Renderer_MarkVRAMDirty(int x, int y, int w, int h)
@@ -469,12 +471,15 @@ internal void PS2Renderer_ApplyAlphaAndTest(int enableBlend, int enableAlphaCuto
 	}
 
 	BlendMode activeBlend = enableBlend ? s_blendMode : BM_NONE;
-	if ((enableBlend != s_lastEnableBlend) || (activeBlend != s_lastBlendMode))
+	u64 alphaReg = (enableBlend && (activeBlend == BM_AVERAGE) && (s_semiTransPass == 3))
+	                   ? GS_SETREG_ALPHA(0, 1, 0, 1, 0x00) /* (Cs - Cd) * As + Cd: As=0x80 opaque, As=0x40 50/50 */
+	                   : PS2Renderer_GetGSAlphaReg(activeBlend);
+	if ((enableBlend != s_lastEnableBlend) || (alphaReg != s_lastAlphaReg))
 	{
-		gsKit_set_primalpha(s_gs, PS2Renderer_GetGSAlphaReg(activeBlend), 0);
+		gsKit_set_primalpha(s_gs, alphaReg, 0);
 		s_gs->PrimAlphaEnable = enableBlend ? GS_SETTING_ON : GS_SETTING_OFF;
 		s_lastEnableBlend = enableBlend;
-		s_lastBlendMode = activeBlend;
+		s_lastAlphaReg = alphaReg;
 	}
 
 	if (enableAlphaCutout != s_lastAlphaCutout)
@@ -697,11 +702,16 @@ internal PS2ClutSlot *PS2Renderer_GetOrUploadClut(s16 clut, TexFormat fmt, int s
 			PS2Renderer_FlushQueue();
 		}
 
+		u8 stpFlags = 0;
 		if (is4Bit)
 		{
 			for (int i = 0; i < 16; i++)
 			{
 				u16 c = (clutX + i < VRAM_WIDTH) ? src[i] : 0;
+				if (c != 0)
+				{
+					stpFlags |= (c & 0x8000u) ? 2u : 1u;
+				}
 				s_clutStaging[i] = PS2Renderer_PSX15ToGS32(c, semiPass);
 			}
 			SyncDCache(s_clutStaging, s_clutStaging + 16);
@@ -722,6 +732,10 @@ internal PS2ClutSlot *PS2Renderer_GetOrUploadClut(s16 clut, TexFormat fmt, int s
 					dstIdx = i - 8;
 				}
 				u16 c = (clutX + i < VRAM_WIDTH) ? src[i] : 0;
+				if (c != 0)
+				{
+					stpFlags |= (c & 0x8000u) ? 2u : 1u;
+				}
 				s_clutStaging[dstIdx] = PS2Renderer_PSX15ToGS32(c, semiPass);
 			}
 			SyncDCache(s_clutStaging, s_clutStaging + 256);
@@ -734,6 +748,7 @@ internal PS2ClutSlot *PS2Renderer_GetOrUploadClut(s16 clut, TexFormat fmt, int s
 		slot->clut = clut;
 		slot->texFormat = (u8)fmt;
 		slot->semiPass = (u8)semiPass;
+		slot->stpFlags = stpFlags;
 		slot->gen = curGen;
 		slot->queuedBatch = s_gifBatchId;
 		return slot;
@@ -913,7 +928,7 @@ void NativeRenderer_BeginScene(void)
 	s_lastClipEnable = -1;
 	s_lastEnableBlend = -1;
 	s_lastAlphaCutout = -1;
-	s_lastBlendMode = (BlendMode)-1;
+	s_lastAlphaReg = ~0ULL;
 	s_lastPrimReg = ~0ULL;
 	s_lastTex0Reg = ~0ULL;
 	s_lastBoundClutAddr = 0xffffffffu;
@@ -1454,6 +1469,7 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 
 	s16 lastPage = -1;
 	s16 lastClut = -1;
+	int lastSkipBatch = 0;
 	int t = 0;
 
 	while (t < triangles)
@@ -1461,20 +1477,6 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 		const GrVertex *vHead = &s_vertexPtr[startVertex + t * 3];
 		s16 page = vHead->page;
 		s16 clut = vHead->clut;
-
-		if ((page != lastPage) || (!is16Bit && (clut != lastClut)))
-		{
-			PS2TPageSlot *tpSlot = PS2Renderer_GetOrUploadTPage(page, texFmt);
-			u32 clutAddr = 0;
-			if (!is16Bit)
-			{
-				PS2ClutSlot *clSlot = PS2Renderer_GetOrUploadClut(clut, texFmt, s_semiTransPass);
-				clutAddr = clSlot->vramAddr;
-			}
-			PS2Renderer_BindPS1TextureFast(tpSlot->vramAddr, tbw, psm, tw, th, clutAddr);
-			lastPage = page;
-			lastClut = clut;
-		}
 
 		/* Group consecutive triangles sharing this exact (page, clut) into one REGLIST packet (up to 64 tris) */
 		int batch = 1;
@@ -1486,6 +1488,35 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 				break;
 			}
 			batch++;
+		}
+
+		if ((page != lastPage) || (!is16Bit && (clut != lastClut)))
+		{
+			lastSkipBatch = 0;
+			u32 clutAddr = 0;
+			if (!is16Bit)
+			{
+				PS2ClutSlot *clSlot = PS2Renderer_GetOrUploadClut(clut, texFmt, s_semiTransPass);
+				if (((s_semiTransPass == 1) && ((clSlot->stpFlags & 1u) == 0)) ||
+				    ((s_semiTransPass == 2) && ((clSlot->stpFlags & 2u) == 0)))
+				{
+					lastSkipBatch = 1;
+					lastPage = page;
+					lastClut = clut;
+					t += batch;
+					continue;
+				}
+				clutAddr = clSlot->vramAddr;
+			}
+			PS2TPageSlot *tpSlot = PS2Renderer_GetOrUploadTPage(page, texFmt);
+			PS2Renderer_BindPS1TextureFast(tpSlot->vramAddr, tbw, psm, tw, th, clutAddr);
+			lastPage = page;
+			lastClut = clut;
+		}
+		else if (lastSkipBatch)
+		{
+			t += batch;
+			continue;
 		}
 
 		int numVerts = batch * 3;

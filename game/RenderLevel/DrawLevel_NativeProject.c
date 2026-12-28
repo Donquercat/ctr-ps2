@@ -221,11 +221,21 @@ static void DrawLevelOvr1P_ApplyWaterColorFades(struct DrawLevelOvr1PScratchVert
 	}
 }
 
-static int DrawLevelOvr1P_NclipProjected(const struct DrawLevelOvr1PScratchVertex *projected, const int *indices)
+static inline int DrawLevelOvr1P_NclipProjected(const struct DrawLevelOvr1PScratchVertex *projected, const int *indices)
 {
 	const struct DrawLevelOvr1PScratchVertex *vertex0 = &projected[indices[0]];
 	const struct DrawLevelOvr1PScratchVertex *vertex1 = &projected[indices[1]];
 	const struct DrawLevelOvr1PScratchVertex *vertex2 = &projected[indices[2]];
+#if defined(CTR_PS2)
+	const s32 sx0 = vertex0->posScreen[0];
+	const s32 sy0 = vertex0->posScreen[1];
+	const s32 sx1 = vertex1->posScreen[0];
+	const s32 sy1 = vertex1->posScreen[1];
+	const s32 sx2 = vertex2->posScreen[0];
+	const s32 sy2 = vertex2->posScreen[1];
+
+	return sx0 * (sy1 - sy2) + sx1 * (sy2 - sy0) + sx2 * (sy0 - sy1);
+#else
 	u32 sxy2;
 	s32 nclip;
 
@@ -242,6 +252,7 @@ static int DrawLevelOvr1P_NclipProjected(const struct DrawLevelOvr1PScratchVerte
 	gte_stopz(&nclip);
 
 	return nclip;
+#endif
 }
 
 static u32 DrawLevelOvr1P_PackProjectedSxy(const struct DrawLevelOvr1PScratchVertex *projected)

@@ -41,6 +41,15 @@ global_variable s64 m_mac3;
 
 u32 gte_leadingzerocount(u32 lzcs)
 {
+#if defined(CTR_PS2)
+	if ((lzcs == 0u) || (lzcs == 0xffffffffu))
+	{
+		return 32;
+	}
+	u32 res;
+	__asm__("plzcw %0, %1" : "=r"(res) : "r"(lzcs));
+	return res + 1u;
+#else
 	u32 lzcr = ((s32)lzcs < 0) ? ~lzcs : lzcs;
 	if (!lzcr)
 	{
@@ -60,6 +69,7 @@ u32 gte_leadingzerocount(u32 lzcs)
 	lzcr++;
 
 	return debruijn32[lzcr * 0x076be629 >> 27];
+#endif
 #endif
 }
 
@@ -125,14 +135,21 @@ internal inline u32 gte_divide(u16 numerator, u16 denominator)
 		    0x15, 0x14, 0x14, 0x13, 0x12, 0x12, 0x11, 0x11, 0x10, 0x0f, 0x0f, 0x0e, 0x0e, 0x0d, 0x0d, 0x0c, 0x0c, 0x0b, 0x0a, 0x0a, 0x09, 0x09, 0x08, 0x08,
 		    0x07, 0x07, 0x06, 0x06, 0x05, 0x05, 0x04, 0x04, 0x03, 0x03, 0x02, 0x02, 0x01, 0x01, 0x00, 0x00, 0x00};
 
+#if defined(CTR_PS2)
+		u32 clzRes;
+		__asm__("plzcw %0, %1" : "=r"(clzRes) : "r"((u32)denominator));
+		int shift = (int)clzRes - 15;
+#else
 		int shift = gte_leadingzerocount(denominator) - 16;
+#endif
 
 		int r1 = (denominator << shift) & 0x7fff;
 		int r2 = table[((r1 + 0x40) >> 7)] + 0x101;
 		int r3 = ((0x80 - (r2 * (r1 + 0x8000))) >> 8) & 0x1ffff;
 		u32 reciprocal = ((r2 * r3) + 0x80) >> 8;
+		u32 numShifted = (u32)numerator << shift;
 
-		return (u32)((((u64)reciprocal * (numerator << shift)) + 0x8000) >> 16);
+		return (u32)((((u64)reciprocal * numShifted) + 0x8000u) >> 16);
 	}
 
 	return 0xffffffff;
@@ -331,9 +348,9 @@ void GTE_FastRTPT_SF1_LM0(void)
 	const s32 r11 = C2_R11, r12 = C2_R12, r13 = C2_R13;
 	const s32 r21 = C2_R21, r22 = C2_R22, r23 = C2_R23;
 	const s32 r31 = C2_R31, r32 = C2_R32, r33 = C2_R33;
-	const s64 tx = (s64)C2_TRX * 4096;
-	const s64 ty = (s64)C2_TRY * 4096;
-	const s64 tz = (s64)C2_TRZ * 4096;
+	const s64 tx = (s64)C2_TRX << 12;
+	const s64 ty = (s64)C2_TRY << 12;
+	const s64 tz = (s64)C2_TRZ << 12;
 	const u16 hVal = C2_H;
 	const s64 ofx = (s64)C2_OFX;
 	const s64 ofy = (s64)C2_OFY;
@@ -355,13 +372,6 @@ void GTE_FastRTPT_SF1_LM0(void)
 		const s64 a1 = tx + (s64)(r11 * vx) + (s64)(r12 * vy) + (s64)(r13 * vz);
 		const s64 a2 = ty + (s64)(r21 * vx) + (s64)(r22 * vy) + (s64)(r23 * vz);
 		const s64 a3 = tz + (s64)(r31 * vx) + (s64)(r32 * vy) + (s64)(r33 * vz);
-
-		if (a1 > (s64)0x7ffffffffffLL) flag |= (1u << 31) | (1u << 30);
-		if (a1 < (s64)-0x8000000000LL) flag |= (1u << 31) | (1u << 27);
-		if (a2 > (s64)0x7ffffffffffLL) flag |= (1u << 31) | (1u << 29);
-		if (a2 < (s64)-0x8000000000LL) flag |= (1u << 31) | (1u << 26);
-		if (a3 > (s64)0x7ffffffffffLL) flag |= (1u << 31) | (1u << 28);
-		if (a3 < (s64)-0x8000000000LL) flag |= (1u << 31) | (1u << 25);
 
 		mac1 = (s32)(a1 >> 12);
 		mac2 = (s32)(a2 >> 12);
@@ -392,17 +402,11 @@ void GTE_FastRTPT_SF1_LM0(void)
 		else if (divRes > 0x1ffffu) { divRes = 0x1ffffu; }
 		h_over_sz3 = (int)divRes;
 
-		const s64 fx = ofx + (s64)ir1 * h_over_sz3;
-		if (fx > 0x7fffffffLL) flag |= (1u << 31) | (1u << 16);
-		if (fx < -0x80000000LL) flag |= (1u << 31) | (1u << 15);
-		s32 sx = (s32)(fx >> 16);
+		s32 sx = (s32)((ofx + (s64)ir1 * h_over_sz3) >> 16);
 		if (sx > 0x3ff) { flag |= (1u << 31) | (1u << 14); sx = 0x3ff; }
 		else if (sx < -0x400) { flag |= (1u << 31) | (1u << 14); sx = -0x400; }
 
-		const s64 fy = ofy + (s64)ir2 * h_over_sz3;
-		if (fy > 0x7fffffffLL) flag |= (1u << 31) | (1u << 16);
-		if (fy < -0x80000000LL) flag |= (1u << 31) | (1u << 15);
-		s32 sy = (s32)(fy >> 16);
+		s32 sy = (s32)((ofy + (s64)ir2 * h_over_sz3) >> 16);
 		if (sy > 0x3ff) { flag |= (1u << 31) | (1u << 13); sy = 0x3ff; }
 		else if (sy < -0x400) { flag |= (1u << 31) | (1u << 13); sy = -0x400; }
 
@@ -424,13 +428,10 @@ void GTE_FastRTPT_SF1_LM0(void)
 	C2_SXY2 = sxyOut[2];
 
 	const s64 fdp = (s64)C2_DQB + ((s64)C2_DQA * h_over_sz3);
-	if (fdp > 0x7fffffffLL) flag |= (1u << 31) | (1u << 16);
-	if (fdp < -0x80000000LL) flag |= (1u << 31) | (1u << 15);
 	C2_MAC0 = (s32)fdp;
 	s32 ir0 = (s32)(fdp >> 12);
-	if (ir0 < 0 || ir0 > 0x1000) flag |= (1u << 12);
-	if (ir0 > 0x1000) ir0 = 0x1000;
-	else if (ir0 < 0) ir0 = 0;
+	if (ir0 > 0x1000) { flag |= (1u << 12); ir0 = 0x1000; }
+	else if (ir0 < 0) { flag |= (1u << 12); ir0 = 0; }
 	C2_IR0 = (s16)ir0;
 	C2_FLAG = flag;
 }
@@ -442,16 +443,9 @@ void GTE_FastRTPS_SF1_LM0(void)
 	const s32 vz = C2_VZ0;
 	u32 flag = 0;
 
-	const s64 a1 = (s64)C2_TRX * 4096 + (s64)(C2_R11 * vx) + (s64)(C2_R12 * vy) + (s64)(C2_R13 * vz);
-	const s64 a2 = (s64)C2_TRY * 4096 + (s64)(C2_R21 * vx) + (s64)(C2_R22 * vy) + (s64)(C2_R23 * vz);
-	const s64 a3 = (s64)C2_TRZ * 4096 + (s64)(C2_R31 * vx) + (s64)(C2_R32 * vy) + (s64)(C2_R33 * vz);
-
-	if (a1 > (s64)0x7ffffffffffLL) flag |= (1u << 31) | (1u << 30);
-	if (a1 < (s64)-0x8000000000LL) flag |= (1u << 31) | (1u << 27);
-	if (a2 > (s64)0x7ffffffffffLL) flag |= (1u << 31) | (1u << 29);
-	if (a2 < (s64)-0x8000000000LL) flag |= (1u << 31) | (1u << 26);
-	if (a3 > (s64)0x7ffffffffffLL) flag |= (1u << 31) | (1u << 28);
-	if (a3 < (s64)-0x8000000000LL) flag |= (1u << 31) | (1u << 25);
+	const s64 a1 = ((s64)C2_TRX << 12) + (s64)(C2_R11 * vx) + (s64)(C2_R12 * vy) + (s64)(C2_R13 * vz);
+	const s64 a2 = ((s64)C2_TRY << 12) + (s64)(C2_R21 * vx) + (s64)(C2_R22 * vy) + (s64)(C2_R23 * vz);
+	const s64 a3 = ((s64)C2_TRZ << 12) + (s64)(C2_R31 * vx) + (s64)(C2_R32 * vy) + (s64)(C2_R33 * vz);
 
 	const s32 mac1 = (s32)(a1 >> 12);
 	const s32 mac2 = (s32)(a2 >> 12);
@@ -486,17 +480,11 @@ void GTE_FastRTPS_SF1_LM0(void)
 	else if (divRes > 0x1ffffu) { divRes = 0x1ffffu; }
 	const int h_over_sz3 = (int)divRes;
 
-	const s64 fx = (s64)C2_OFX + (s64)ir1 * h_over_sz3;
-	if (fx > 0x7fffffffLL) flag |= (1u << 31) | (1u << 16);
-	if (fx < -0x80000000LL) flag |= (1u << 31) | (1u << 15);
-	s32 sx = (s32)(fx >> 16);
+	s32 sx = (s32)(((s64)C2_OFX + (s64)ir1 * h_over_sz3) >> 16);
 	if (sx > 0x3ff) { flag |= (1u << 31) | (1u << 14); sx = 0x3ff; }
 	else if (sx < -0x400) { flag |= (1u << 31) | (1u << 14); sx = -0x400; }
 
-	const s64 fy = (s64)C2_OFY + (s64)ir2 * h_over_sz3;
-	if (fy > 0x7fffffffLL) flag |= (1u << 31) | (1u << 16);
-	if (fy < -0x80000000LL) flag |= (1u << 31) | (1u << 15);
-	s32 sy = (s32)(fy >> 16);
+	s32 sy = (s32)(((s64)C2_OFY + (s64)ir2 * h_over_sz3) >> 16);
 	if (sy > 0x3ff) { flag |= (1u << 31) | (1u << 13); sy = 0x3ff; }
 	else if (sy < -0x400) { flag |= (1u << 31) | (1u << 13); sy = -0x400; }
 
@@ -505,13 +493,10 @@ void GTE_FastRTPS_SF1_LM0(void)
 	C2_SXY2 = ((u32)(u16)(s16)sx) | (((u32)(u16)(s16)sy) << 16);
 
 	const s64 fdp = (s64)C2_DQB + ((s64)C2_DQA * h_over_sz3);
-	if (fdp > 0x7fffffffLL) flag |= (1u << 31) | (1u << 16);
-	if (fdp < -0x80000000LL) flag |= (1u << 31) | (1u << 15);
 	C2_MAC0 = (s32)fdp;
 	s32 ir0 = (s32)(fdp >> 12);
-	if (ir0 < 0 || ir0 > 0x1000) flag |= (1u << 12);
-	if (ir0 > 0x1000) ir0 = 0x1000;
-	else if (ir0 < 0) ir0 = 0;
+	if (ir0 > 0x1000) { flag |= (1u << 12); ir0 = 0x1000; }
+	else if (ir0 < 0) { flag |= (1u << 12); ir0 = 0; }
 	C2_IR0 = (s16)ir0;
 	C2_FLAG = flag;
 }
@@ -520,15 +505,9 @@ void GTE_FastRT_TR_V0(void)
 {
 	const s32 vx = C2_VX0, vy = C2_VY0, vz = C2_VZ0;
 	u32 flag = 0;
-	const s64 a1 = (s64)C2_TRX * 4096 + (s64)(C2_R11 * vx) + (s64)(C2_R12 * vy) + (s64)(C2_R13 * vz);
-	const s64 a2 = (s64)C2_TRY * 4096 + (s64)(C2_R21 * vx) + (s64)(C2_R22 * vy) + (s64)(C2_R23 * vz);
-	const s64 a3 = (s64)C2_TRZ * 4096 + (s64)(C2_R31 * vx) + (s64)(C2_R32 * vy) + (s64)(C2_R33 * vz);
-	if (a1 > (s64)0x7ffffffffffLL) flag |= (1u << 31) | (1u << 30);
-	if (a1 < (s64)-0x8000000000LL) flag |= (1u << 31) | (1u << 27);
-	if (a2 > (s64)0x7ffffffffffLL) flag |= (1u << 31) | (1u << 29);
-	if (a2 < (s64)-0x8000000000LL) flag |= (1u << 31) | (1u << 26);
-	if (a3 > (s64)0x7ffffffffffLL) flag |= (1u << 31) | (1u << 28);
-	if (a3 < (s64)-0x8000000000LL) flag |= (1u << 31) | (1u << 25);
+	const s64 a1 = ((s64)C2_TRX << 12) + (s64)(C2_R11 * vx) + (s64)(C2_R12 * vy) + (s64)(C2_R13 * vz);
+	const s64 a2 = ((s64)C2_TRY << 12) + (s64)(C2_R21 * vx) + (s64)(C2_R22 * vy) + (s64)(C2_R23 * vz);
+	const s64 a3 = ((s64)C2_TRZ << 12) + (s64)(C2_R31 * vx) + (s64)(C2_R32 * vy) + (s64)(C2_R33 * vz);
 	s32 m1 = (s32)(a1 >> 12), m2 = (s32)(a2 >> 12), m3 = (s32)(a3 >> 12);
 	C2_MAC1 = m1; C2_MAC2 = m2; C2_MAC3 = m3;
 	if (m1 > 0x7fff) { flag |= (1u << 31) | (1u << 24); m1 = 0x7fff; }

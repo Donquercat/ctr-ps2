@@ -318,7 +318,11 @@ internal inline void DrawEnvOffsetInt(s16 *ofsX, s16 *ofsY)
 }
 #endif
 
+#if defined(CTR_PS2)
+internal inline void MakeVertexTriangle(GrVertex *vertex, VERTTYPE *p0, VERTTYPE *p1, VERTTYPE *p2)
+#else
 void MakeVertexTriangle(GrVertex *vertex, VERTTYPE *p0, VERTTYPE *p1, VERTTYPE *p2)
+#endif
 {
 	assert(p0);
 	assert(p1);
@@ -359,7 +363,11 @@ void MakeVertexTriangle(GrVertex *vertex, VERTTYPE *p0, VERTTYPE *p1, VERTTYPE *
 #endif
 }
 
+#if defined(CTR_PS2)
+internal inline void MakeVertexQuad(GrVertex *vertex, VERTTYPE *p0, VERTTYPE *p1, VERTTYPE *p2, VERTTYPE *p3)
+#else
 void MakeVertexQuad(GrVertex *vertex, VERTTYPE *p0, VERTTYPE *p1, VERTTYPE *p2, VERTTYPE *p3)
+#endif
 {
 	assert(p0);
 	assert(p1);
@@ -409,7 +417,11 @@ void MakeVertexQuad(GrVertex *vertex, VERTTYPE *p0, VERTTYPE *p1, VERTTYPE *p2, 
 #endif
 }
 
+#if defined(CTR_PS2)
+internal inline void MakeVertexRect(GrVertex *vertex, VERTTYPE *p0, s16 w, s16 h)
+#else
 void MakeVertexRect(GrVertex *vertex, VERTTYPE *p0, s16 w, s16 h)
+#endif
 {
 	assert(p0);
 
@@ -459,6 +471,28 @@ void MakeVertexRect(GrVertex *vertex, VERTTYPE *p0, s16 w, s16 h)
 #endif
 }
 
+#if defined(CTR_PS2)
+internal inline void MakeTexcoordQuad(GrVertex *vertex, u8 *uv0, u8 *uv1, u8 *uv2, u8 *uv3, s16 page, s16 clut, u8 dither)
+{
+	(void)dither;
+	const short texPage = GetTPageBase(page);
+
+	vertex[0].u = uv0[0]; vertex[0].v = uv0[1]; vertex[0].page = texPage; vertex[0].clut = clut;
+	vertex[1].u = uv1[0]; vertex[1].v = uv1[1]; vertex[1].page = texPage; vertex[1].clut = clut;
+	vertex[2].u = uv2[0]; vertex[2].v = uv2[1]; vertex[2].page = texPage; vertex[2].clut = clut;
+	vertex[3].u = uv3[0]; vertex[3].v = uv3[1]; vertex[3].page = texPage; vertex[3].clut = clut;
+}
+
+internal inline void MakeTexcoordTriangle(GrVertex *vertex, u8 *uv0, u8 *uv1, u8 *uv2, s16 page, s16 clut, u8 dither)
+{
+	(void)dither;
+	const short texPage = GetTPageBase(page);
+
+	vertex[0].u = uv0[0]; vertex[0].v = uv0[1]; vertex[0].page = texPage; vertex[0].clut = clut;
+	vertex[1].u = uv1[0]; vertex[1].v = uv1[1]; vertex[1].page = texPage; vertex[1].clut = clut;
+	vertex[2].u = uv2[0]; vertex[2].v = uv2[1]; vertex[2].page = texPage; vertex[2].clut = clut;
+}
+#else
 void MakeTexcoordQuad(GrVertex *vertex, u8 *uv0, u8 *uv1, u8 *uv2, u8 *uv3, s16 page, s16 clut, u8 dither)
 {
 	assert(uv0);
@@ -558,6 +592,7 @@ void MakeTexcoordTriangle(GrVertex *vertex, u8 *uv0, u8 *uv1, u8 *uv2, s16 page,
 	    vertex[3].tcy = -1;
 	}*/
 }
+#endif
 
 void MakeTexcoordRect(GrVertex *vertex, u8 *uv, s16 page, s16 clut, s16 w, s16 h)
 {
@@ -654,6 +689,29 @@ void MakeTexcoordLineZero(GrVertex *vertex, u8 dither)
 	vertex[3].clut = 0;
 }
 
+#if defined(CTR_PS2)
+internal inline void MakeTexcoordTriangleZero(GrVertex *vertex, u8 dither)
+{
+	(void)vertex;
+	(void)dither;
+}
+
+internal inline void MakeTexcoordQuadZero(GrVertex *vertex, u8 dither)
+{
+	(void)vertex;
+	(void)dither;
+}
+
+internal inline void MakeColourNoShade(GrVertex *vertex, int n)
+{
+	for (int i = 0; i < n; i++)
+	{
+		vertex[i].r = 128;
+		vertex[i].g = 128;
+		vertex[i].b = 128;
+	}
+}
+#else
 void MakeTexcoordTriangleZero(GrVertex *vertex, u8 dither)
 {
 	const u8 bright = 1;
@@ -725,6 +783,7 @@ void MakeColourNoShade(GrVertex *vertex, int n)
 		--n;
 	}
 }
+#endif
 
 void MakeColourLine(GrVertex *vertex, bool shadeTexOn, u8 *col0, u8 *col1)
 {
@@ -757,6 +816,41 @@ void MakeColourLine(GrVertex *vertex, bool shadeTexOn, u8 *col0, u8 *col1)
 	vertex[3].a = 255;
 }
 
+#if defined(CTR_PS2)
+internal inline void MakeColourTriangle(GrVertex *vertex, bool shadeTexOn, u8 *col0, u8 *col1, u8 *col2)
+{
+	if (!shadeTexOn)
+	{
+		MakeColourNoShade(vertex, 3);
+		return;
+	}
+	vertex[0].r = col0[0]; vertex[0].g = col0[1]; vertex[0].b = col0[2];
+	vertex[1].r = col1[0]; vertex[1].g = col1[1]; vertex[1].b = col1[2];
+	vertex[2].r = col2[0]; vertex[2].g = col2[1]; vertex[2].b = col2[2];
+}
+
+internal inline void MakeColourQuad(GrVertex *vertex, bool shadeTexOn, u8 *col0, u8 *col1, u8 *col2, u8 *col3)
+{
+	if (!shadeTexOn)
+	{
+		MakeColourNoShade(vertex, 4);
+		return;
+	}
+	vertex[0].r = col0[0]; vertex[0].g = col0[1]; vertex[0].b = col0[2];
+	vertex[1].r = col1[0]; vertex[1].g = col1[1]; vertex[1].b = col1[2];
+	vertex[2].r = col2[0]; vertex[2].g = col2[1]; vertex[2].b = col2[2];
+	vertex[3].r = col3[0]; vertex[3].g = col3[1]; vertex[3].b = col3[2];
+}
+
+internal inline void TriangulateQuad(void)
+{
+	GrVertex *v = &s_gpu.vertexBuffer[s_gpu.vertexIndex];
+	v[4] = v[3];
+	v[5] = v[2];
+	v[2] = v[3];
+	v[3] = v[1];
+}
+#else
 void MakeColourTriangle(GrVertex *vertex, bool shadeTexOn, u8 *col0, u8 *col1, u8 *col2)
 {
 	if (!shadeTexOn)
@@ -838,6 +932,7 @@ void TriangulateQuad(void)
 	s_gpu.vertexBuffer[s_gpu.vertexIndex + 2] = s_gpu.vertexBuffer[s_gpu.vertexIndex + 3];
 	s_gpu.vertexBuffer[s_gpu.vertexIndex + 3] = s_gpu.vertexBuffer[s_gpu.vertexIndex + 1];
 }
+#endif
 
 //------------------------------------------------------------------------------------------------------------------------
 
@@ -925,7 +1020,12 @@ internal void AddSplit(bool semiTrans, bool textured, bool framebufferFeedback)
 	}
 
 	// FIXME: compare drawing environment too?
+#if defined(CTR_PS2)
+	const bool canMergeSemi = (!psxTexturedSemiTrans) || ((blendMode == BM_AVERAGE) && (texFormat != TF_16_BIT));
+	if (canMergeSemi && curSplit->blendMode == blendMode && curSplit->texFormat == texFormat && curSplit->textureId == textureId &&
+#else
 	if (!psxTexturedSemiTrans && curSplit->blendMode == blendMode && curSplit->texFormat == texFormat && curSplit->textureId == textureId &&
+#endif
 	    curSplit->drawPrimMode == s_gpu.drawPrimMode && curSplit->psxTexturedSemiTrans == psxTexturedSemiTrans &&
 	    curSplit->psxTextureOutputSTP == psxTextureOutputSTP && curSplit->psxDrawMaskSet == s_gpu.psxDrawMaskSet &&
 	    curSplit->drawenv.clip.x == activeDrawEnv.clip.x && curSplit->drawenv.clip.y == activeDrawEnv.clip.y &&
@@ -1002,19 +1102,32 @@ void DrawSplit(const GPUDrawSplit *split)
 
 	if (split->psxTexturedSemiTrans)
 	{
-		// NOTE(aalhendi): CTR native renderer divergence from upstream PsyCross.
-		// PS1 textured ABE only blends texels whose sampled 16-bit color has STP
-		// set; non-STP texels remain opaque. Native split state is per draw,
-		// so draw this primitive-sized split twice with shader-side STP masks.
-		NativeRenderer_SetBlendMode(BM_NONE);
-		NativeRenderer_SetPSXTextureSemiTransPass(1);
-		NativeRenderer_DrawTriangles(split->startVertex, split->numVerts / 3);
+#if defined(CTR_PS2)
+		if ((split->blendMode == BM_AVERAGE) && (split->texFormat != TF_16_BIT))
+		{
+			/* Single-pass hardware BM_AVERAGE on PS2 GS via per-texel CLUT alpha (0x80 opaque, 0x40 50/50, 0x00 cutout) */
+			NativeRenderer_SetBlendMode(BM_AVERAGE);
+			NativeRenderer_SetPSXTextureSemiTransPass(3);
+			NativeRenderer_DrawTriangles(split->startVertex, split->numVerts / 3);
+			NativeRenderer_SetPSXTextureSemiTransPass(0);
+		}
+		else
+#endif
+		{
+			// NOTE(aalhendi): CTR native renderer divergence from upstream PsyCross.
+			// PS1 textured ABE only blends texels whose sampled 16-bit color has STP
+			// set; non-STP texels remain opaque. Native split state is per draw,
+			// so draw this primitive-sized split twice with shader-side STP masks.
+			NativeRenderer_SetBlendMode(BM_NONE);
+			NativeRenderer_SetPSXTextureSemiTransPass(1);
+			NativeRenderer_DrawTriangles(split->startVertex, split->numVerts / 3);
 
-		NativeRenderer_SetBlendMode(split->blendMode);
-		NativeRenderer_SetPSXTextureSemiTransPass(2);
-		NativeRenderer_DrawTriangles(split->startVertex, split->numVerts / 3);
+			NativeRenderer_SetBlendMode(split->blendMode);
+			NativeRenderer_SetPSXTextureSemiTransPass(2);
+			NativeRenderer_DrawTriangles(split->startVertex, split->numVerts / 3);
 
-		NativeRenderer_SetPSXTextureSemiTransPass(0);
+			NativeRenderer_SetPSXTextureSemiTransPass(0);
+		}
 	}
 	else
 	{
@@ -1067,6 +1180,10 @@ void DrawAllSplits(void)
 #endif
 
 	// next code ideally should be called before EndScene
+	if (s_gpu.splitIndex > 0)
+	{
+		s_gpu.splits[s_gpu.splitIndex].numVerts = s_gpu.vertexIndex - s_gpu.splits[s_gpu.splitIndex].startVertex;
+	}
 	NativeRenderer_UpdateVertexBuffer(s_gpu.vertexBuffer, s_gpu.vertexIndex);
 
 #if defined(CTR_PS2)
@@ -1251,8 +1368,10 @@ void ParsePrimitivesLinkedList(u32 *p, int singlePrimitive)
 				}
 			}
 
+#if !defined(CTR_PS2)
 			GPUDrawSplit *lastSplit = &s_gpu.splits[s_gpu.splitIndex];
 			lastSplit->numVerts = s_gpu.vertexIndex - lastSplit->startVertex;
+#endif
 
 			if (isendprim(basePacket))
 			{
