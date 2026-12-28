@@ -21,8 +21,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Forward declaration from ps2_renderer.c */
+/* Forward declarations from ps2_renderer.c */
 void PS2Renderer_WaitVSync(void);
+void PS2Renderer_ApplyDispBufferFromISR(void);
 
 int g_dbg_polygonSelected = 0;
 
@@ -42,7 +43,76 @@ global_variable int s_pinnedVramDisplayY = 0;
 global_variable int s_pinnedVramDisplayW = 0;
 global_variable int s_pinnedVramDisplayH = 0;
 global_variable int s_nativeVBlankCount = 0;
-global_variable int s_swapConsumedVSync = 0;
+
+/* Hardware PS2 VBlank Start interrupt (INTC_VBLANK_S, 59.94 Hz) for true PS1-style background VBlank counting */
+global_variable volatile s32 s_hwVBlankCount = 0;
+global_variable volatile s32 s_waitingForVBlank = 0;
+global_variable s32 s_vblankSemaId = -1;
+global_variable s32 s_vblankHandlerId = -1;
+global_variable s32 s_emittedHWVBlanks = 0;
+global_variable int s_vblankTimerReady = 0;
+
+internal int PS2_VBlankISR(int cause)
+{
+	(void)cause;
+	s_hwVBlankCount++;
+	PS2Renderer_ApplyDispBufferFromISR();
+	if (s_waitingForVBlank)
+	{
+		s_waitingForVBlank = 0;
+		iSignalSema(s_vblankSemaId);
+	}
+	ExitHandler();
+	return 0;
+}
+
+internal void PS2_InitVBlankISR(void)
+{
+	if (s_vblankHandlerId >= 0)
+	{
+		return;
+	}
+	ee_sema_t sema;
+	memset(&sema, 0, sizeof(sema));
+	sema.init_count = 0;
+	sema.max_count = 1;
+	sema.option = 0;
+	s_vblankSemaId = CreateSema(&sema);
+	DIntr();
+	s_vblankHandlerId = AddIntcHandler(INTC_VBLANK_S, PS2_VBlankISR, -1);
+	EnableIntc(INTC_VBLANK_S);
+	EIntr();
+}
+
+internal void PS2_ShutdownVBlankISR(void)
+{
+	if (s_vblankHandlerId >= 0)
+	{
+		DIntr();
+		DisableIntc(INTC_VBLANK_S);
+		RemoveIntcHandler(INTC_VBLANK_S, s_vblankHandlerId);
+		s_vblankHandlerId = -1;
+		EIntr();
+	}
+	if (s_vblankSemaId >= 0)
+	{
+		DeleteSema(s_vblankSemaId);
+		s_vblankSemaId = -1;
+	}
+}
+
+void PS2Platform_WaitNextHWVBlank(void)
+{
+	if (s_vblankHandlerId < 0)
+	{
+		PS2Renderer_WaitVSync();
+		return;
+	}
+	DIntr();
+	s_waitingForVBlank = 1;
+	EIntr();
+	WaitSema(s_vblankSemaId);
+}
 
 /* EE hardware cycle profiler (294.912 MHz CP0 Count) */
 extern u32 g_ps2StatTris;
@@ -86,6 +156,7 @@ int Platform_Init(const char *title, int width, int height)
 		return 0;
 	}
 
+	PS2_InitVBlankISR();
 	Platform_InputInit();
 	return 1;
 }
@@ -98,6 +169,7 @@ void Platform_Shutdown(void)
 	}
 
 	s_platformInitialized = 0;
+	PS2_ShutdownVBlankISR();
 	Platform_InputShutdown();
 	NativeAudio_Shutdown();
 	NativeRenderer_Shutdown();
@@ -154,7 +226,6 @@ void Platform_EndScene(void)
 		}
 		NativeRenderer_EndGpuFrame();
 		NativeRenderer_SwapWindow();
-		s_swapConsumedVSync = 1;
 		s_pinnedVramDisplayFrames--;
 		if (s_pinnedVramDisplayFrames <= 0)
 		{
@@ -170,7 +241,6 @@ void Platform_EndScene(void)
 		NativeRenderer_SwapWindow();
 		u32 tAfterSwap = cpu_ticks();
 		s_profAccumSwapTicks += (u32)(tAfterSwap - tBeforeSwap);
-		s_swapConsumedVSync = 1;
 
 		if (s_profLastFrameTick != 0)
 		{
@@ -311,6 +381,51 @@ internal void PS2_EmitVBlank(void)
 	s_nativeVBlankCount++;
 }
 
+internal void PS2_WaitAndAdvanceOneVBlank(void)
+{
+	if (s_vblankHandlerId < 0)
+	{
+		u32 tv0 = cpu_ticks();
+		PS2Renderer_WaitVSync();
+		s_profAccumVsyncTicks += (u32)(cpu_ticks() - tv0);
+		PS2_EmitVBlank();
+		return;
+	}
+
+	if (!s_vblankTimerReady)
+	{
+		s_emittedHWVBlanks = s_hwVBlankCount;
+		s_vblankTimerReady = 1;
+	}
+
+	DIntr();
+	s32 behind = s_hwVBlankCount - s_emittedHWVBlanks;
+	if (behind <= 0)
+	{
+		s_waitingForVBlank = 1;
+		EIntr();
+		u32 tv0 = cpu_ticks();
+		WaitSema(s_vblankSemaId);
+		s_profAccumVsyncTicks += (u32)(cpu_ticks() - tv0);
+		s_emittedHWVBlanks = s_hwVBlankCount;
+	}
+	else
+	{
+		EIntr();
+		/* Rebase after long stalls (e.g. disc loading > 8 VBlanks), otherwise catch up 1 VBlank without sleeping! */
+		if (behind > 8)
+		{
+			s_emittedHWVBlanks = s_hwVBlankCount;
+		}
+		else
+		{
+			s_emittedHWVBlanks++;
+		}
+	}
+
+	PS2_EmitVBlank();
+}
+
 int VSync(int mode)
 {
 	int requestedVBlanks;
@@ -324,17 +439,7 @@ int VSync(int mode)
 
 	for (s32 i = 0; i < requestedVBlanks; i++)
 	{
-		if (s_swapConsumedVSync)
-		{
-			s_swapConsumedVSync = 0;
-		}
-		else
-		{
-			u32 tv0 = cpu_ticks();
-			PS2Renderer_WaitVSync();
-			s_profAccumVsyncTicks += (u32)(cpu_ticks() - tv0);
-		}
-		PS2_EmitVBlank();
+		PS2_WaitAndAdvanceOneVBlank();
 	}
 
 	return s_nativeVBlankCount;
@@ -349,17 +454,7 @@ void Platform_WaitUntilVBlank(int targetVBlank)
 {
 	while (s_nativeVBlankCount < targetVBlank)
 	{
-		if (s_swapConsumedVSync)
-		{
-			s_swapConsumedVSync = 0;
-		}
-		else
-		{
-			u32 tv0 = cpu_ticks();
-			PS2Renderer_WaitVSync();
-			s_profAccumVsyncTicks += (u32)(cpu_ticks() - tv0);
-		}
-		PS2_EmitVBlank();
+		PS2_WaitAndAdvanceOneVBlank();
 	}
 }
 

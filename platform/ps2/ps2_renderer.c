@@ -96,14 +96,31 @@ static u32 s_presentVramAddr = 0;
 static PS2TPageSlot s_tpage4Cache[PS2_TPAGE_COUNT];
 static PS2TPageSlot s_tpage8Cache[PS2_TPAGE8_CACHE_SLOTS];
 static PS2TPageSlot s_tpage16Slot;
-/* 512 4-bit CLUT slots (128 KiB) + 128 8-bit CLUT slots (128 KiB) -> zero race thrashing! */
+/* 512 4-bit CLUT slots (128 KiB) + 128 8-bit CLUT slots (128 KiB) -> zero race thrashing!
+ * Direct O(1) lookup tables [semiPass 0..2][clut 0..32767] avoid linear-probe clustering! */
 static PS2ClutSlot s_clut4Cache[PS2_CLUT4_CACHE_SLOTS];
 static PS2ClutSlot s_clut8Cache[PS2_CLUT8_CACHE_SLOTS];
+static s16 s_clut4Map[3][32768];
+static s16 s_clut8Map[3][32768];
+static u32 s_clut4EvictCursor = 0;
+static u32 s_clut8EvictCursor = 0;
 static u32 s_lruTick = 1;
 static u32 s_gifBatchId = 1;
 
+/* Hardware VBlank ISR display-buffer flip state (zero tearing, zero VSync stall in SwapWindow!) */
+static volatile s32 s_pendingDispBuf = -1;
+static u32 s_dispFbBase[2] = {0, 0};
+static u32 s_dispFbWidth = 10;
+static u32 s_dispFbPsm = GS_PSM_CT16;
+
+/* Forward declaration from ps2_platform.c */
+void PS2Platform_WaitNextHWVBlank(void);
+
 /* Cached GS register state to avoid redundant GIF packets */
 static int s_lastScissorX0 = -1, s_lastScissorX1 = -1, s_lastScissorY0 = -1, s_lastScissorY1 = -1;
+static int s_lastClipEnable = -1;
+static RECT16 s_lastClipRect;
+static RECT16 s_lastClipDisp;
 static int s_lastEnableBlend = -1;
 static int s_lastAlphaCutout = -1;
 static BlendMode s_lastBlendMode = (BlendMode)-1;
@@ -147,12 +164,23 @@ internal inline void PS2Renderer_FlushQueue(void)
 
 static int s_rendererInit = 0;
 
-/* Wait for hardware GS VSync (called by ps2_platform.c VSync()) */
+/* Wait for hardware GS VSync (fallback if ISR not installed) */
 void PS2Renderer_WaitVSync(void)
 {
 	if (s_gs != NULL)
 	{
 		gsKit_vsync_wait();
+	}
+}
+
+/* Called from INTC_VBLANK_S ISR: flip GS DISPFB2 cleanly during vertical blank (zero tearing!) */
+void PS2Renderer_ApplyDispBufferFromISR(void)
+{
+	s32 buf = s_pendingDispBuf;
+	if (buf >= 0)
+	{
+		GS_SET_DISPFB2(s_dispFbBase[buf & 1], s_dispFbWidth, s_dispFbPsm, 0, 0);
+		s_pendingDispBuf = -1;
 	}
 }
 
@@ -605,13 +633,15 @@ internal PS2TPageSlot *PS2Renderer_GetOrUploadTPage(s16 page, TexFormat fmt)
 	}
 }
 
-/* Upload a PS1 CLUT (16 or 256 entries) as GS_PSM_CT32 into dedicated 4-bit (512) or 8-bit (128) cache */
+/* Upload a PS1 CLUT (16 or 256 entries) as GS_PSM_CT32 with O(1) direct-mapped lookup */
 internal PS2ClutSlot *PS2Renderer_GetOrUploadClut(s16 clut, TexFormat fmt, int semiPass)
 {
-	int clutX = (clut & 0x3f) << 4;
-	int clutY = (clut >> 6) & 0x1ff;
-	int z0 = clutX >> 8;
-	int clutW = (fmt == TF_4_BIT) ? 16 : 256;
+	const int clutKey = (int)((u16)clut & 0x7fffu);
+	const int clutX = (clutKey & 0x3f) << 4;
+	const int clutY = (clutKey >> 6) & 0x1ff;
+	const int z0 = clutX >> 8;
+	const int is4Bit = (fmt == TF_4_BIT);
+	const int clutW = is4Bit ? 16 : 256;
 	int z1 = (clutX + clutW - 1) >> 8;
 	if (z1 > 3)
 	{
@@ -623,43 +653,42 @@ internal PS2ClutSlot *PS2Renderer_GetOrUploadClut(s16 clut, TexFormat fmt, int s
 		curGen = s_clutZoneGen[clutY][z1];
 	}
 
-	PS2ClutSlot *cache = (fmt == TF_4_BIT) ? s_clut4Cache : s_clut8Cache;
-	int cacheSize = (fmt == TF_4_BIT) ? PS2_CLUT4_CACHE_SLOTS : PS2_CLUT8_CACHE_SLOTS;
-	int mask = cacheSize - 1;
-	int startIdx = (int)(((u32)(u16)clut * 2654435761u ^ ((u32)semiPass * 131u)) >> 16) & mask;
+	PS2ClutSlot *cache = is4Bit ? s_clut4Cache : s_clut8Cache;
+	s16 *mapRow = is4Bit ? s_clut4Map[semiPass] : s_clut8Map[semiPass];
+	int idx = (int)mapRow[clutKey];
 
-	int bestIdx = startIdx;
-	u32 oldestTick = 0xffffffffu;
-
-	for (int step = 0; step < cacheSize; step++)
+	if (idx >= 0)
 	{
-		int i = (startIdx + step) & mask;
-		if ((cache[i].clut == clut) && (cache[i].semiPass == (u8)semiPass))
+		PS2ClutSlot *slot = &cache[idx];
+		if (slot->gen == curGen)
 		{
-			cache[i].lastUsed = ++s_lruTick;
-			if (cache[i].gen == curGen)
-			{
-				cache[i].queuedBatch = s_gifBatchId;
-				return &cache[i];
-			}
-			bestIdx = i;
-			goto upload;
+			slot->queuedBatch = s_gifBatchId;
+			return slot;
 		}
-		if (cache[i].clut < 0)
+		/* Same slot exists, just needs re-upload due to VRAM dirty */
+	}
+	else
+	{
+		/* Allocate next slot via O(1) round-robin cursor, evicting previous owner from map */
+		if (is4Bit)
 		{
-			bestIdx = i;
-			goto upload;
+			idx = (int)(s_clut4EvictCursor++ & (PS2_CLUT4_CACHE_SLOTS - 1));
 		}
-		if (cache[i].lastUsed < oldestTick)
+		else
 		{
-			oldestTick = cache[i].lastUsed;
-			bestIdx = i;
+			idx = (int)(s_clut8EvictCursor++ & (PS2_CLUT8_CACHE_SLOTS - 1));
 		}
+		PS2ClutSlot *evict = &cache[idx];
+		if (evict->clut >= 0)
+		{
+			s16 *evictMap = is4Bit ? s_clut4Map[evict->semiPass] : s_clut8Map[evict->semiPass];
+			evictMap[(u16)evict->clut & 0x7fffu] = -1;
+		}
+		mapRow[clutKey] = (s16)idx;
 	}
 
-upload:
 	{
-		PS2ClutSlot *slot = &cache[bestIdx];
+		PS2ClutSlot *slot = &cache[idx];
 		const u16 *src = &s_ps1Vram[clutY * VRAM_WIDTH + clutX];
 		u32 tUp0 = cpu_ticks();
 
@@ -668,7 +697,7 @@ upload:
 			PS2Renderer_FlushQueue();
 		}
 
-		if (fmt == TF_4_BIT)
+		if (is4Bit)
 		{
 			for (int i = 0; i < 16; i++)
 			{
@@ -706,7 +735,6 @@ upload:
 		slot->texFormat = (u8)fmt;
 		slot->semiPass = (u8)semiPass;
 		slot->gen = curGen;
-		slot->lastUsed = ++s_lruTick;
 		slot->queuedBatch = s_gifBatchId;
 		return slot;
 	}
@@ -755,6 +783,17 @@ int NativeRenderer_InitialiseRender(char *windowName, int width, int height, int
 	gsKit_init_screen(s_gs);
 	gsKit_mode_switch(s_gs, GS_ONESHOT);
 	gsKit_clear(s_gs, GS_SETREG_RGBAQ(0x00, 0x00, 0x00, 0x80, 0x00));
+
+	s_dispFbBase[0] = s_gs->ScreenBuffer[0] / 8192;
+	s_dispFbBase[1] = s_gs->ScreenBuffer[1] / 8192;
+	s_dispFbWidth = s_gs->Width / 64;
+	s_dispFbPsm = s_gs->PSM;
+	s_pendingDispBuf = -1;
+
+	memset(s_clut4Map, -1, sizeof(s_clut4Map));
+	memset(s_clut8Map, -1, sizeof(s_clut8Map));
+	s_clut4EvictCursor = 0;
+	s_clut8EvictCursor = 0;
 
 	/* Direct-mapped 32 T4 slots (1.0 MiB) */
 	for (int i = 0; i < PS2_TPAGE_COUNT; i++)
@@ -858,8 +897,15 @@ void NativeRenderer_BeginScene(void)
 		return;
 	}
 
+	/* Ensure the previous frame's buffer was flipped to display before we draw into the new ActiveBuffer */
+	while (s_pendingDispBuf >= 0)
+	{
+		PS2Platform_WaitNextHWVBlank();
+	}
+
 	/* Reset per-frame GS state caches */
 	s_lastScissorX0 = -1;
+	s_lastClipEnable = -1;
 	s_lastEnableBlend = -1;
 	s_lastAlphaCutout = -1;
 	s_lastBlendMode = (BlendMode)-1;
@@ -895,7 +941,13 @@ void NativeRenderer_SwapWindow(void)
 		return;
 	}
 
-	gsKit_sync_flip(s_gs);
+	/* Wait only for GS rasterization finish (~0.2ms), NOT VSync!
+	 * The hardware INTC_VBLANK_S ISR flips DISPFB2 cleanly on the next vertical blank. */
+	gsKit_finish();
+	int finishedBuf = s_gs->ActiveBuffer & 1;
+	s_gs->ActiveBuffer ^= 1;
+	gsKit_setactive(s_gs);
+	s_pendingDispBuf = finishedBuf;
 }
 
 void NativeRenderer_StoreFrameBuffer(int x, int y, int w, int h)
@@ -1217,17 +1269,26 @@ void NativeRenderer_SetOffscreenState(const RECT16 *offscreenRect, int enable)
 
 void NativeRenderer_SetProjection(const RECT16 *drawRect, const DISPENV *displayEnv, int offscreen)
 {
+	int newW = s_projW;
+	int newH = s_projH;
 	if (offscreen && (drawRect != NULL))
 	{
-		s_projW = drawRect->w > 0 ? drawRect->w : 1;
-		s_projH = drawRect->h > 0 ? drawRect->h : 1;
+		newW = drawRect->w > 0 ? drawRect->w : 1;
+		newH = drawRect->h > 0 ? drawRect->h : 1;
 	}
 	else if (displayEnv != NULL)
 	{
-		s_projW = displayEnv->disp.w > 0 ? displayEnv->disp.w : 512;
-		s_projH = displayEnv->disp.h > 0 ? displayEnv->disp.h : 216;
+		newW = displayEnv->disp.w > 0 ? displayEnv->disp.w : 512;
+		newH = displayEnv->disp.h > 0 ? displayEnv->disp.h : 216;
 	}
 
+	if ((newW == s_projW) && (newH == s_projH))
+	{
+		return;
+	}
+
+	s_projW = newW;
+	s_projH = newH;
 	s_scaleX = (float)PS2_SCREEN_WIDTH / (float)s_projW;
 	s_scaleY = (float)PS2_SCREEN_HEIGHT / (float)s_projH;
 	s_scaleXFix = (s32)((((s64)PS2_SCREEN_WIDTH << 16) + (s_projW >> 1)) / s_projW);
@@ -1243,9 +1304,23 @@ void NativeRenderer_SetupClipMode(const RECT16 *clipRect, const DISPENV *display
 
 	if (!enable || (clipRect == NULL) || (displayEnv == NULL) || (displayEnv->disp.w <= 0) || (displayEnv->disp.h <= 0))
 	{
+		s_lastClipEnable = 0;
 		PS2Renderer_SetScissor(0, PS2_SCREEN_WIDTH - 1, 0, PS2_SCREEN_HEIGHT - 1);
 		return;
 	}
+
+	if ((s_lastClipEnable == 1) &&
+	    (clipRect->x == s_lastClipRect.x) && (clipRect->y == s_lastClipRect.y) &&
+	    (clipRect->w == s_lastClipRect.w) && (clipRect->h == s_lastClipRect.h) &&
+	    (displayEnv->disp.x == s_lastClipDisp.x) && (displayEnv->disp.y == s_lastClipDisp.y) &&
+	    (displayEnv->disp.w == s_lastClipDisp.w) && (displayEnv->disp.h == s_lastClipDisp.h))
+	{
+		return;
+	}
+
+	s_lastClipEnable = 1;
+	s_lastClipRect = *clipRect;
+	s_lastClipDisp = displayEnv->disp;
 
 	if ((clipRect->w <= 0) || (clipRect->h <= 0))
 	{
@@ -1253,13 +1328,10 @@ void NativeRenderer_SetupClipMode(const RECT16 *clipRect, const DISPENV *display
 		return;
 	}
 
-	float sx = (float)PS2_SCREEN_WIDTH / (float)displayEnv->disp.w;
-	float sy = (float)PS2_SCREEN_HEIGHT / (float)displayEnv->disp.h;
-
-	int x0 = (int)((float)(clipRect->x - displayEnv->disp.x) * sx);
-	int y0 = (int)((float)(clipRect->y - displayEnv->disp.y) * sy);
-	int x1 = (int)((float)(clipRect->x + clipRect->w - displayEnv->disp.x) * sx) - 1;
-	int y1 = (int)((float)(clipRect->y + clipRect->h - displayEnv->disp.y) * sy) - 1;
+	int x0 = ((int)(clipRect->x - displayEnv->disp.x) * PS2_SCREEN_WIDTH) / displayEnv->disp.w;
+	int y0 = ((int)(clipRect->y - displayEnv->disp.y) * PS2_SCREEN_HEIGHT) / displayEnv->disp.h;
+	int x1 = ((int)(clipRect->x + clipRect->w - displayEnv->disp.x) * PS2_SCREEN_WIDTH) / displayEnv->disp.w - 1;
+	int y1 = ((int)(clipRect->y + clipRect->h - displayEnv->disp.y) * PS2_SCREEN_HEIGHT) / displayEnv->disp.h - 1;
 
 	if (x0 < 0) x0 = 0;
 	if (y0 < 0) y0 = 0;

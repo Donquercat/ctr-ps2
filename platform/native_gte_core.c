@@ -93,7 +93,7 @@ internal inline s64 gte_shift(s64 a, int sf)
 	return a;
 }
 
-internal int BOUNDS(/*int44*/ s64 value, u32 max_flag, u32 min_flag)
+internal inline int BOUNDS(/*int44*/ s64 value, u32 max_flag, u32 min_flag)
 {
 	if (value /*.positive_overflow()*/ > (s64)0x7ffffffffff)
 	{
@@ -108,7 +108,7 @@ internal int BOUNDS(/*int44*/ s64 value, u32 max_flag, u32 min_flag)
 	return (int)(gte_shift(value /*.value()*/, m_sf));
 }
 
-internal u32 gte_divide(u16 numerator, u16 denominator)
+internal inline u32 gte_divide(u16 numerator, u16 denominator)
 {
 	if (numerator < (denominator * 2))
 	{
@@ -140,33 +140,33 @@ internal u32 gte_divide(u16 numerator, u16 denominator)
 
 /* Setting bits 12 & 19-22 in FLAG does not set bit 31 */
 
-internal int A1(/*int44*/ s64 a)
+internal inline int A1(/*int44*/ s64 a)
 {
 	return BOUNDS(a, (1u << 31) | (1 << 30), (1u << 31) | (1 << 27));
 }
-internal int A2(/*int44*/ s64 a)
+internal inline int A2(/*int44*/ s64 a)
 {
 	return BOUNDS(a, (1u << 31) | (1 << 29), (1u << 31) | (1 << 26));
 }
-internal int A3(/*int44*/ s64 a)
+internal inline int A3(/*int44*/ s64 a)
 {
 	m_mac3 = a;
 	return BOUNDS(a, (1u << 31) | (1 << 28), (1u << 31) | (1 << 25));
 }
-internal int Lm_B1(int a, int lm)
+internal inline int Lm_B1(int a, int lm)
 {
 	return LIM(a, 0x7fff, -0x8000 * !lm, (1u << 31) | (1 << 24));
 }
-internal int Lm_B2(int a, int lm)
+internal inline int Lm_B2(int a, int lm)
 {
 	return LIM(a, 0x7fff, -0x8000 * !lm, (1u << 31) | (1 << 23));
 }
-internal int Lm_B3(int a, int lm)
+internal inline int Lm_B3(int a, int lm)
 {
 	return LIM(a, 0x7fff, -0x8000 * !lm, (1 << 22));
 }
 
-internal int Lm_B3_sf(s64 value, int sf, int lm)
+internal inline int Lm_B3_sf(s64 value, int sf, int lm)
 {
 	int value_sf = (int)(gte_shift(value, sf));
 	int value_12 = (int)(gte_shift(value, 1));
@@ -194,24 +194,24 @@ internal int Lm_B3_sf(s64 value, int sf, int lm)
 	return value_sf;
 }
 
-internal int Lm_C1(int a)
+internal inline int Lm_C1(int a)
 {
 	return LIM(a, 0x00ff, 0x0000, (1 << 21));
 }
-internal int Lm_C2(int a)
+internal inline int Lm_C2(int a)
 {
 	return LIM(a, 0x00ff, 0x0000, (1 << 20));
 }
-internal int Lm_C3(int a)
+internal inline int Lm_C3(int a)
 {
 	return LIM(a, 0x00ff, 0x0000, (1 << 19));
 }
-internal int Lm_D(s64 a, int sf)
+internal inline int Lm_D(s64 a, int sf)
 {
 	return LIM((int)(gte_shift(a, sf)), 0xffff, 0x0000, (1u << 31) | (1 << 18));
 }
 
-internal u32 Lm_E(u32 result)
+internal inline u32 Lm_E(u32 result)
 {
 	if (result == 0xffffffff)
 	{
@@ -227,7 +227,7 @@ internal u32 Lm_E(u32 result)
 	return result;
 }
 
-internal s64 F(s64 a)
+internal inline s64 F(s64 a)
 {
 	m_mac0 = a;
 
@@ -244,7 +244,7 @@ internal s64 F(s64 a)
 	return a;
 }
 
-internal int Lm_G1(s64 a)
+internal inline int Lm_G1(s64 a)
 {
 	if (a > 0x3ff)
 	{
@@ -260,7 +260,7 @@ internal int Lm_G1(s64 a)
 	return (int)(a);
 }
 
-internal int Lm_G2(s64 a)
+internal inline int Lm_G2(s64 a)
 {
 	if (a > 0x3ff)
 	{
@@ -277,7 +277,7 @@ internal int Lm_G2(s64 a)
 	return (int)(a);
 }
 
-internal int Lm_H(s64 value, int sf)
+internal inline int Lm_H(s64 value, int sf)
 {
 	s64 value_sf = gte_shift(value, sf);
 	int value_12 = (int)(gte_shift(value, 1));
@@ -660,15 +660,118 @@ int GTE_operator(int op)
 		return 1;
 
 	case 0x30:
+	{
+		/* Register-cached RTPT (3 vertices): load rotation matrix, translation, H, OFX, OFY once! */
+		const s32 r11 = C2_R11, r12 = C2_R12, r13 = C2_R13;
+		const s32 r21 = C2_R21, r22 = C2_R22, r23 = C2_R23;
+		const s32 r31 = C2_R31, r32 = C2_R32, r33 = C2_R33;
+		const s64 tx = (s64)C2_TRX * 4096;
+		const s64 ty = (s64)C2_TRY * 4096;
+		const s64 tz = (s64)C2_TRZ * 4096;
+		const u16 hVal = C2_H;
+		const s64 ofx = (s64)C2_OFX;
+		const s64 ofy = (s64)C2_OFY;
+		const int sf = m_sf;
+		const int minIR = lm ? 0 : -0x8000;
+		u32 flag = 0;
+
+		u16 sz0 = C2_SZ3;
+		u16 sz1 = 0, sz2 = 0, sz3 = 0;
+		s32 mac1 = 0, mac2 = 0, mac3 = 0;
+		s32 ir1 = 0, ir2 = 0, ir3 = 0;
+		u32 sxyOut[3];
 
 		for (v = 0; v < 3; v++)
 		{
-			h_over_sz3 = GTE_RotTransPers(v, lm);
+			const s32 vx = gteRegs.CP2D.p[v << 1].sw.l;
+			const s32 vy = gteRegs.CP2D.p[v << 1].sw.h;
+			const s32 vz = gteRegs.CP2D.p[(v << 1) + 1].sw.l;
+
+			const s64 a1 = tx + (s64)(r11 * vx) + (s64)(r12 * vy) + (s64)(r13 * vz);
+			const s64 a2 = ty + (s64)(r21 * vx) + (s64)(r22 * vy) + (s64)(r23 * vz);
+			const s64 a3 = tz + (s64)(r31 * vx) + (s64)(r32 * vy) + (s64)(r33 * vz);
+
+			if (a1 > (s64)0x7ffffffffffLL) flag |= (1u << 31) | (1u << 30);
+			if (a1 < (s64)-0x8000000000LL) flag |= (1u << 31) | (1u << 27);
+			if (a2 > (s64)0x7ffffffffffLL) flag |= (1u << 31) | (1u << 29);
+			if (a2 < (s64)-0x8000000000LL) flag |= (1u << 31) | (1u << 26);
+			if (a3 > (s64)0x7ffffffffffLL) flag |= (1u << 31) | (1u << 28);
+			if (a3 < (s64)-0x8000000000LL) flag |= (1u << 31) | (1u << 25);
+
+			mac1 = (s32)(sf ? (a1 >> 12) : a1);
+			mac2 = (s32)(sf ? (a2 >> 12) : a2);
+			mac3 = (s32)(sf ? (a3 >> 12) : a3);
+
+			ir1 = mac1;
+			if (ir1 > 0x7fff) { flag |= (1u << 31) | (1u << 24); ir1 = 0x7fff; }
+			else if (ir1 < minIR) { flag |= (1u << 31) | (1u << 24); ir1 = minIR; }
+
+			ir2 = mac2;
+			if (ir2 > 0x7fff) { flag |= (1u << 31) | (1u << 23); ir2 = 0x7fff; }
+			else if (ir2 < minIR) { flag |= (1u << 31) | (1u << 23); ir2 = minIR; }
+
+			const s32 a3_12 = (s32)(a3 >> 12);
+			if ((a3_12 < -0x8000) || (a3_12 > 0x7fff)) flag |= (1u << 22);
+			ir3 = mac3;
+			if (ir3 > 0x7fff) ir3 = 0x7fff;
+			else if (ir3 < minIR) ir3 = minIR;
+
+			s32 szTmp = a3_12;
+			if (szTmp > 0xffff) { flag |= (1u << 31) | (1u << 18); szTmp = 0xffff; }
+			else if (szTmp < 0) { flag |= (1u << 31) | (1u << 18); szTmp = 0; }
+			u16 szCur = (u16)szTmp;
+			if (v == 0) sz1 = szCur;
+			else if (v == 1) sz2 = szCur;
+			else sz3 = szCur;
+
+			u32 divRes = gte_divide(hVal, szCur);
+			if (divRes == 0xffffffffu) { flag |= (1u << 31) | (1u << 17); divRes = 0x1ffffu; }
+			else if (divRes > 0x1ffffu) { divRes = 0x1ffffu; }
+			h_over_sz3 = (int)divRes;
+
+			const s64 fx = ofx + (s64)ir1 * h_over_sz3;
+			if (fx > 0x7fffffffLL) flag |= (1u << 31) | (1u << 16);
+			if (fx < -0x80000000LL) flag |= (1u << 31) | (1u << 15);
+			s32 sx = (s32)(fx >> 16);
+			if (sx > 0x3ff) { flag |= (1u << 31) | (1u << 14); sx = 0x3ff; }
+			else if (sx < -0x400) { flag |= (1u << 31) | (1u << 14); sx = -0x400; }
+
+			const s64 fy = ofy + (s64)ir2 * h_over_sz3;
+			if (fy > 0x7fffffffLL) flag |= (1u << 31) | (1u << 16);
+			if (fy < -0x80000000LL) flag |= (1u << 31) | (1u << 15);
+			s32 sy = (s32)(fy >> 16);
+			if (sy > 0x3ff) { flag |= (1u << 31) | (1u << 13); sy = 0x3ff; }
+			else if (sy < -0x400) { flag |= (1u << 31) | (1u << 13); sy = -0x400; }
+
+			sxyOut[v] = ((u32)(u16)(s16)sx) | (((u32)(u16)(s16)sy) << 16);
 		}
 
-		C2_MAC0 = (int)(F((s64)C2_DQB + ((s64)C2_DQA * h_over_sz3)));
-		C2_IR0 = Lm_H(m_mac0, 1);
+		C2_MAC1 = mac1;
+		C2_MAC2 = mac2;
+		C2_MAC3 = mac3;
+		C2_IR1 = (s16)ir1;
+		C2_IR2 = (s16)ir2;
+		C2_IR3 = (s16)ir3;
+		C2_SZ0 = sz0;
+		C2_SZ1 = sz1;
+		C2_SZ2 = sz2;
+		C2_SZ3 = sz3;
+		C2_SXY0 = sxyOut[0];
+		C2_SXY1 = sxyOut[1];
+		C2_SXY2 = sxyOut[2];
+
+		const s64 fdp = (s64)C2_DQB + ((s64)C2_DQA * h_over_sz3);
+		if (fdp > 0x7fffffffLL) flag |= (1u << 31) | (1u << 16);
+		if (fdp < -0x80000000LL) flag |= (1u << 31) | (1u << 15);
+		C2_MAC0 = (s32)fdp;
+		s32 ir0 = (s32)(fdp >> 12);
+		if (ir0 < 0 || ir0 > 0x1000) flag |= (1u << 12);
+		if (ir0 > 0x1000) ir0 = 0x1000;
+		else if (ir0 < 0) ir0 = 0;
+		C2_IR0 = (s16)ir0;
+		C2_FLAG = flag;
 		return 1;
+	}
 
 	case 0x3d:
 
