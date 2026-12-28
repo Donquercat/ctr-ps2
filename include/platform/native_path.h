@@ -74,7 +74,7 @@ static inline s32 NativePath_Join(char *dst, size_t dstSize, NativeStr8 left, Na
 		return NativePath_NormalizeSlashes(dst, dstSize, rightPart);
 	}
 
-	s32 needsSeparator = (rightPart.len != 0) && !NativePath_IsSeparator(left.ptr[left.len - 1u]);
+	s32 needsSeparator = (rightPart.len != 0) && !NativePath_IsSeparator(left.ptr[left.len - 1u]) && (left.ptr[left.len - 1u] != ':');
 	if (left.len + (size_t)needsSeparator + rightPart.len >= dstSize)
 	{
 		return 0;

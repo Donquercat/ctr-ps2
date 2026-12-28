@@ -9,6 +9,7 @@
 #define CTR_PS2 1
 
 #include <kernel.h>
+#include <debug.h>
 #include <loadfile.h>
 #include <sbv_patches.h>
 #include <sifrpc.h>
@@ -17,6 +18,7 @@
 #include <libpad.h>
 #include <audsrv.h>
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -82,10 +84,25 @@ extern unsigned char audsrv_irx[];
 extern unsigned int size_audsrv_irx;
 #endif
 
+static void PS2_BootLog(const char *fmt, ...)
+{
+	char buf[256];
+	va_list args;
+
+	va_start(args, fmt);
+	vsnprintf(buf, sizeof(buf), fmt, args);
+	va_end(args);
+
+	printf("%s", buf);
+	fflush(stdout);
+	scr_printf("%s", buf);
+}
+
 static void PS2_InitIOP(void)
 {
 	int ret;
 
+	PS2_BootLog("[CTR PS2] 1/5 Resetting IOP...\n");
 	SifInitRpc(0);
 #if !defined(CTR_PS2_NO_IOP_RESET)
 	while (!SifIopReset("", 0))
@@ -102,35 +119,35 @@ static void PS2_InitIOP(void)
 	sbv_patch_enable_lmb();
 	sbv_patch_disable_prefix_check();
 
-	/* Standard ROM modules for controllers and memory cards */
+	PS2_BootLog("[CTR PS2] 2/5 Loading IOP modules...\n");
 	ret = SifLoadModule("rom0:SIO2MAN", 0, NULL);
-	printf("[CTR PS2] Load rom0:SIO2MAN -> %d\n", ret);
+	PS2_BootLog("  SIO2MAN=%d ", ret);
 
 	ret = SifLoadModule("rom0:PADMAN", 0, NULL);
-	printf("[CTR PS2] Load rom0:PADMAN -> %d\n", ret);
+	PS2_BootLog("PADMAN=%d ", ret);
 
 	ret = SifLoadModule("rom0:MCMAN", 0, NULL);
-	printf("[CTR PS2] Load rom0:MCMAN -> %d\n", ret);
+	PS2_BootLog("MCMAN=%d ", ret);
 
 	ret = SifLoadModule("rom0:MCSERV", 0, NULL);
-	printf("[CTR PS2] Load rom0:MCSERV -> %d\n", ret);
-
-	ret = SifLoadModule("rom0:LIBSD", 0, NULL);
-	printf("[CTR PS2] Load rom0:LIBSD -> %d\n", ret);
+	PS2_BootLog("MCSERV=%d\n", ret);
 
 #if defined(CTR_PS2_EMBED_IRX)
+	/* NOTE: freesd.irx replaces rom0:LIBSD — never load both! */
 	ret = SifExecModuleBuffer(freesd_irx, size_freesd_irx, 0, NULL, NULL);
-	printf("[CTR PS2] Exec freesd.irx -> %d\n", ret);
+	PS2_BootLog("  freesd=%d ", ret);
 
 	ret = SifExecModuleBuffer(audsrv_irx, size_audsrv_irx, 0, NULL, NULL);
-	printf("[CTR PS2] Exec audsrv.irx -> %d\n", ret);
+	PS2_BootLog("audsrv=%d\n", ret);
 #else
+	ret = SifLoadModule("rom0:LIBSD", 0, NULL);
+	PS2_BootLog("  LIBSD=%d ", ret);
 	ret = SifLoadModule("host:irx/audsrv.irx", 0, NULL);
 	if (ret < 0)
 	{
 		ret = SifLoadModule("mass:irx/audsrv.irx", 0, NULL);
 	}
-	printf("[CTR PS2] Load audsrv.irx -> %d\n", ret);
+	PS2_BootLog("audsrv=%d\n", ret);
 #endif
 }
 
@@ -170,39 +187,47 @@ int main(int argc, char *argv[])
 	const char *basePath;
 	int result;
 
-	PS2_InitIOP();
-
-	printf("[CTR PS2] Crash Team Racing Native PS2 Port %s (%s)\n", CTR_NATIVE_VERSION, CTR_NATIVE_BUILD_ID);
-	printf("[CTR PS2] Target video: 640x480 (%s)\n",
+	init_scr();
+	scr_clear();
+	PS2_BootLog("========================================\n");
+	PS2_BootLog(" CTR Native PS2 Port %s (%s)\n", CTR_NATIVE_VERSION, CTR_NATIVE_BUILD_ID);
+	PS2_BootLog(" Video target: 640x480 (%s)\n",
 #if defined(CTR_PS2_480P)
-	       "480p progressive"
+	            "480p progressive"
 #else
-	       "480i NTSC"
+	            "480i NTSC"
 #endif
 	);
+	PS2_BootLog("========================================\n");
+
+	PS2_InitIOP();
 
 	basePath = PS2_DetectBasePath(argc, argv);
-	printf("[CTR PS2] Base path: %s\n", basePath);
+	PS2_BootLog("[CTR PS2] 3/5 Base path: %s\n", basePath);
 
 	if (!NativeAssets_Init(basePath))
 	{
-		fprintf(stderr, "[CTR PS2] Failed to initialize asset paths at '%s'.\n", basePath);
+		PS2_BootLog("[CTR PS2] ERROR: NativeAssets_Init failed at '%s'\n", basePath);
 		SleepThread();
 		return 1;
 	}
 
-	printf("[CTR PS2] Assets dir: %s\n", NativeAssets_GetAssetDir());
+	PS2_BootLog("[CTR PS2] Assets dir: %s (disc=%d)\n", NativeAssets_GetAssetDir(), NativeDiscImage_IsAvailable());
 
 	if (!NativeAssets_Validate())
 	{
-		fprintf(stderr, "[CTR PS2] Missing assets/ctr-u.bin (MODE2/2352 NTSC-U).\n");
+		PS2_BootLog("[CTR PS2] ERROR: Could not validate assets/ctr-u.bin!\n");
+		PS2_BootLog("  Put NTSC-U ctr-u.bin (MODE2/2352) in:\n");
+		PS2_BootLog("    host:assets/ctr-u.bin  or  host:ctr-u.bin\n");
+		PS2_BootLog("  Make sure Enable Host Filesystem is ON in PCSX2.\n");
 		SleepThread();
 		return 1;
 	}
 
+	PS2_BootLog("[CTR PS2] 4/5 Initializing GS 640x480 + Pad...\n");
 	if (!Platform_Init("Crash Team Racing PS2", 640, 480))
 	{
-		fprintf(stderr, "[CTR PS2] Platform_Init failed.\n");
+		PS2_BootLog("[CTR PS2] ERROR: Platform_Init failed.\n");
 		SleepThread();
 		return 1;
 	}
@@ -210,10 +235,13 @@ int main(int argc, char *argv[])
 	Platform_InitScratchpad();
 	Platform_RepairResidentPointers(0);
 
+	printf("[CTR PS2] 5/5 Launching CTR_Main()...\n");
+	fflush(stdout);
 	result = CTR_Main();
 
 	Platform_Shutdown();
 	printf("[CTR PS2] Exited with code %d\n", result);
+	fflush(stdout);
 	SleepThread();
 	return result;
 }

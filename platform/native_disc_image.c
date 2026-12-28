@@ -41,8 +41,47 @@ global_variable int s_nativeDiscImageAvailable;
 
 internal int NativeDiscImage_FindHostImagePath(char *dst, size_t dstSize, NativeStr8 assetsDir)
 {
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(CTR_PS2)
+	if (NativePath_Join(dst, dstSize, assetsDir, NATIVE_STR8_LIT(NATIVE_DISC_IMAGE_BIN_PATH)))
+	{
+		FILE *f = fopen(dst, "rb");
+		if (f != NULL)
+		{
+			fclose(f);
+			return 1;
+		}
+	}
+#if defined(CTR_PS2)
+	if (NativePath_Join(dst, dstSize, assetsDir, NATIVE_STR8_LIT("CTR-U.BIN")))
+	{
+		FILE *f = fopen(dst, "rb");
+		if (f != NULL)
+		{
+			fclose(f);
+			return 1;
+		}
+	}
+	/* Also allow ctr-u.bin directly next to ctr_ps2.elf (e.g. host:ctr-u.bin) */
+	{
+		static const char *const fallbacks[] = {"host:assets/ctr-u.bin", "host:ctr-u.bin", "mass:assets/ctr-u.bin", "mass:ctr-u.bin"};
+		for (size_t i = 0; i < sizeof(fallbacks) / sizeof(fallbacks[0]); i++)
+		{
+			FILE *f = fopen(fallbacks[i], "rb");
+			if (f != NULL)
+			{
+				fclose(f);
+				if (strlen(fallbacks[i]) < dstSize)
+				{
+					strcpy(dst, fallbacks[i]);
+					return 1;
+				}
+			}
+		}
+	}
+	return 0;
+#else
 	return NativePath_Join(dst, dstSize, assetsDir, NATIVE_STR8_LIT(NATIVE_DISC_IMAGE_BIN_PATH));
+#endif
 #else
 	char dirPath[NATIVE_DISC_IMAGE_PATH_MAX];
 	struct dirent *entry;

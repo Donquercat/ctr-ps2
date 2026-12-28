@@ -23,7 +23,7 @@ EE_CFLAGS += -DUSE_16BY9
 endif
 
 EE_LDFLAGS := -L$(PS2DEV)/gsKit/lib -L$(PS2SDK)/ports/lib
-EE_LIBS := -lgskit -ldmakit -laudsrv -lpad -lmc -lpatches -lm
+EE_LIBS := -lgskit -ldmakit -laudsrv -lpad -lmc -lpatches -ldebug -lm
 
 all: build_ps2 $(EE_BIN)
 
