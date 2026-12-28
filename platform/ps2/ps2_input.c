@@ -30,7 +30,8 @@ global_variable struct PlatformInputPadSnapshot s_installedSnapshots[PLATFORM_IN
 global_variable s32 s_installedSnapshotsActive = 0;
 global_variable s32 s_padInitialized = 0;
 global_variable s32 s_portOpened[PS2_INPUT_MAX_PORTS];
-global_variable s32 s_portDualShockReady[PS2_INPUT_MAX_PORTS];
+/* DualShock 2 init state machine: 0=unconfigured, 1=mode sent, 2=actAlign sent, 3=ready */
+global_variable s32 s_portConfigStep[PS2_INPUT_MAX_PORTS];
 
 extern s32 g_padCommEnable;
 
@@ -76,35 +77,46 @@ internal void PS2Input_WriteBus(void)
 	}
 }
 
-internal void PS2Input_ConfigureDualShock(int port)
+internal void PS2Input_StepDualShockConfig(int port)
 {
-	int state = padGetState(port, 0);
-	if ((state != PAD_STATE_STABLE) && (state != PAD_STATE_FINDCTP1))
+	if (s_portConfigStep[port] == 0)
 	{
+		int modes = padInfoMode(port, 0, PAD_MODETABLE, -1);
+		if (modes > 0)
+		{
+			for (int i = 0; i < modes; i++)
+			{
+				if (padInfoMode(port, 0, PAD_MODETABLE, i) == 7)
+				{
+					/* Switch DualShock 2 to analog mode (ID 0x73) once */
+					padSetMainMode(port, 0, PAD_MMODE_DUALSHOCK, PAD_MMODE_UNLOCK);
+					s_portConfigStep[port] = 1;
+					return;
+				}
+			}
+		}
+		/* Digital-only pad */
+		s_portConfigStep[port] = 3;
 		return;
 	}
 
-	int modes = padInfoMode(port, 0, PAD_MODETABLE, -1);
-	if (modes > 0)
+	if (s_portConfigStep[port] == 1)
 	{
-		for (int i = 0; i < modes; i++)
+		if (padInfoAct(port, 0, -1, 0) > 0)
 		{
-			if (padInfoMode(port, 0, PAD_MODETABLE, i) == 7)
-			{
-				/* Switch DualShock 2 to analog mode (ID 0x73) and allow user toggle */
-				padSetMainMode(port, 0, PAD_MMODE_DUALSHOCK, PAD_MMODE_UNLOCK);
-				break;
-			}
+			static char actAlign[6] = {0, 1, 0xff, 0xff, 0xff, 0xff};
+			padSetActAlign(port, 0, actAlign);
+			s_portConfigStep[port] = 2;
+			return;
 		}
+		s_portConfigStep[port] = 3;
+		return;
 	}
 
-	if (padInfoAct(port, 0, -1, 0) > 0)
+	if (s_portConfigStep[port] == 2)
 	{
-		static char actAlign[6] = {0, 1, 0xff, 0xff, 0xff, 0xff};
-		padSetActAlign(port, 0, actAlign);
+		s_portConfigStep[port] = 3;
 	}
-
-	s_portDualShockReady[port] = 1;
 }
 
 int Platform_InputInit(void)
@@ -123,7 +135,7 @@ int Platform_InputInit(void)
 
 	for (s32 port = 0; port < PS2_INPUT_MAX_PORTS; port++)
 	{
-		s_portDualShockReady[port] = 0;
+		s_portConfigStep[port] = 0;
 		s_portOpened[port] = (padPortOpen(port, 0, s_padBuf[port]) != 0) ? 1 : 0;
 	}
 
@@ -181,16 +193,23 @@ void Platform_InputUpdate(void)
 		}
 
 		state = padGetState(port, 0);
-		if ((state != PAD_STATE_STABLE) && (state != PAD_STATE_FINDCTP1))
+		if ((state == PAD_STATE_DISCONN) || (state == PAD_STATE_ERROR))
 		{
-			s_portDualShockReady[port] = 0;
+			s_portConfigStep[port] = 0;
 			PS2Input_MakeDisconnected(&s_snapshots[port]);
 			continue;
 		}
 
-		if (!s_portDualShockReady[port])
+		if ((state != PAD_STATE_STABLE) && (state != PAD_STATE_FINDCTP1))
 		{
-			PS2Input_ConfigureDualShock(port);
+			/* Pad is busy executing a mode/act command — keep previous snapshot without resetting config! */
+			continue;
+		}
+
+		if (s_portConfigStep[port] < 3)
+		{
+			PS2Input_StepDualShockConfig(port);
+			continue;
 		}
 
 		if (padRead(port, 0, &buttons) != 0)
@@ -282,7 +301,7 @@ void Platform_InputPadVibrate(int port, unsigned char *table, int len)
 		return;
 	}
 
-	if (!s_portDualShockReady[physicalSlot])
+	if (s_portConfigStep[physicalSlot] < 3)
 	{
 		return;
 	}

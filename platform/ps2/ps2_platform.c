@@ -202,6 +202,7 @@ int NikoGetEnterKey(void)
 internal void PS2_EmitVBlank(void)
 {
 	NativeRCnt_EmitVBlank();
+	Platform_InputUpdate();
 
 	if (vsync_callback != NULL)
 	{

@@ -39,8 +39,7 @@
 #define PS2_VRAM_TEXTURE_ID          2u
 
 #define PS2_TPAGE_COUNT              32
-#define PS2_TPAGE_CACHE_SLOTS        24
-#define PS2_CLUT_CACHE_SLOTS         64
+#define PS2_CLUT_CACHE_SLOTS         128
 #define PS2_TPAGE_MAX_BYTES          (256 * 256 / 2) /* 32 KiB for 4bpp/8bpp/16bpp PS1 TPage */
 
 /* Globals referenced by shared native_gpu.c / platform code */
@@ -85,9 +84,16 @@ static u32 s_clutStaging[256] __attribute__((aligned(64)));
 static u16 s_presentStaging[512 * 256] __attribute__((aligned(64)));
 static u32 s_presentVramAddr = 0;
 
-static PS2TPageSlot s_tpageCache[PS2_TPAGE_CACHE_SLOTS];
+/* Direct-mapped 32 TPages in GS eDRAM (1.0 MiB total -> zero evictions ever!) */
+static PS2TPageSlot s_tpageCache[PS2_TPAGE_COUNT];
 static PS2ClutSlot s_clutCache[PS2_CLUT_CACHE_SLOTS];
 static u32 s_lruTick = 1;
+
+/* Cached GS register state to avoid redundant GIF packets */
+static int s_lastScissorX0 = -1, s_lastScissorX1 = -1, s_lastScissorY0 = -1, s_lastScissorY1 = -1;
+static int s_lastEnableBlend = -1;
+static int s_lastAlphaCutout = -1;
+static BlendMode s_lastBlendMode = (BlendMode)-1;
 
 /* Active draw state set by native_gpu.c */
 static const GrVertex *s_vertexPtr = NULL;
@@ -240,6 +246,15 @@ internal void PS2Renderer_SetScissor(int x0, int x1, int y0, int y1)
 		return;
 	}
 
+	if ((x0 == s_lastScissorX0) && (x1 == s_lastScissorX1) && (y0 == s_lastScissorY0) && (y1 == s_lastScissorY1))
+	{
+		return;
+	}
+	s_lastScissorX0 = x0;
+	s_lastScissorX1 = x1;
+	s_lastScissorY0 = y0;
+	s_lastScissorY1 = y1;
+
 	/* bsize=16 (1 A+D register pair); gsKit_heap_alloc adds 16 bytes for the GIFTag header */
 	u64 *p_data = (u64 *)gsKit_heap_alloc(s_gs, 1, 16, GIF_AD);
 	if (p_data != NULL)
@@ -275,58 +290,46 @@ internal void PS2Renderer_ApplyAlphaAndTest(int enableBlend, int enableAlphaCuto
 		return;
 	}
 
-	gsKit_set_primalpha(s_gs, PS2Renderer_GetGSAlphaReg(enableBlend ? s_blendMode : BM_NONE), 0);
-	s_gs->PrimAlphaEnable = enableBlend ? GS_SETTING_ON : GS_SETTING_OFF;
+	BlendMode activeBlend = enableBlend ? s_blendMode : BM_NONE;
+	if ((enableBlend != s_lastEnableBlend) || (activeBlend != s_lastBlendMode))
+	{
+		gsKit_set_primalpha(s_gs, PS2Renderer_GetGSAlphaReg(activeBlend), 0);
+		s_gs->PrimAlphaEnable = enableBlend ? GS_SETTING_ON : GS_SETTING_OFF;
+		s_lastEnableBlend = enableBlend;
+		s_lastBlendMode = activeBlend;
+	}
 
-	/* Configure GS TEST_1 register via gsKit: alpha cutout (discard alpha == 0) when textured */
-	s_gs->Test->ATE = enableAlphaCutout ? 1 : 0;
-	s_gs->Test->ATST = enableAlphaCutout ? 4 : 1; /* 4 = GREATER, 1 = ALWAYS */
-	s_gs->Test->AREF = 0x00;
-	s_gs->Test->AFAIL = 0; /* KEEP */
-	s_gs->Test->ZTE = 1;
-	s_gs->Test->ZTST = 1; /* ALWAYS (Ordering Table sorted) */
-	gsKit_set_test(s_gs, enableAlphaCutout ? GS_ATEST_ON : GS_ATEST_OFF);
+	if (enableAlphaCutout != s_lastAlphaCutout)
+	{
+		/* GS TEST.ATST: 0=NEVER, 1=ALWAYS, 2=LESS, 3=LEQUAL, 4=EQUAL, 5=GEQUAL, 6=GREATER, 7=NOTEQUAL */
+		s_gs->Test->ATE = enableAlphaCutout ? 1 : 0;
+		s_gs->Test->ATST = enableAlphaCutout ? 6 : 1; /* 6 = GREATER (alpha > 0), 1 = ALWAYS */
+		s_gs->Test->AREF = 0x00;
+		s_gs->Test->AFAIL = 0; /* KEEP */
+		s_gs->Test->ZTE = 1;
+		s_gs->Test->ZTST = 1; /* ALWAYS (Ordering Table sorted) */
+		gsKit_set_test(s_gs, enableAlphaCutout ? GS_ATEST_ON : GS_ATEST_OFF);
+		s_lastAlphaCutout = enableAlphaCutout;
+	}
 }
 
-/* Upload a PS1 TPage (64x256 16-bit halfwords) into a cached GS eDRAM slot */
+/* Direct-mapped upload of PS1 TPage 0..31 into its dedicated 32 KiB GS eDRAM slot */
 internal PS2TPageSlot *PS2Renderer_GetOrUploadTPage(s16 page, TexFormat fmt)
 {
 	int p = page & 31;
 	u32 curGen = s_tpageGen[p];
-	int bestIdx = 0;
-	u32 oldestTick = 0xffffffffu;
+	PS2TPageSlot *slot = &s_tpageCache[p];
 
-	for (int i = 0; i < PS2_TPAGE_CACHE_SLOTS; i++)
+	if (slot->valid && (slot->texFormat == (u8)fmt) && (slot->gen == curGen))
 	{
-		if (s_tpageCache[i].valid && (s_tpageCache[i].page == p) && (s_tpageCache[i].texFormat == (u8)fmt))
-		{
-			s_tpageCache[i].lastUsed = ++s_lruTick;
-			if (s_tpageCache[i].gen == curGen)
-			{
-				return &s_tpageCache[i];
-			}
-			bestIdx = i;
-			goto upload;
-		}
-		if (!s_tpageCache[i].valid)
-		{
-			bestIdx = i;
-			oldestTick = 0;
-		}
-		else if (s_tpageCache[i].lastUsed < oldestTick)
-		{
-			oldestTick = s_tpageCache[i].lastUsed;
-			bestIdx = i;
-		}
+		return slot;
 	}
 
-upload:
 	{
-		PS2TPageSlot *slot = &s_tpageCache[bestIdx];
 		int vramX = (p & 15) * 64;
 		int vramY = ((p >> 4) & 1) * 256;
 
-		/* Flush queued draws before overwriting a live eDRAM slot */
+		/* Flush queued draws only if this exact page was already used earlier in the frame */
 		if (slot->valid && (s_gs != NULL))
 		{
 			gsKit_queue_exec(s_gs);
@@ -513,17 +516,17 @@ int NativeRenderer_InitialiseRender(char *windowName, int width, int height, int
 	gsKit_mode_switch(s_gs, GS_ONESHOT);
 	gsKit_clear(s_gs, GS_SETREG_RGBAQ(0x00, 0x00, 0x00, 0x80, 0x00));
 
-	/* Pre-allocate GS eDRAM slots for TPage cache (24 x 32 KiB = 768 KiB) */
-	for (int i = 0; i < PS2_TPAGE_CACHE_SLOTS; i++)
+	/* Pre-allocate direct-mapped GS eDRAM slots for all 32 PS1 TPages (32 x 32 KiB = 1.0 MiB) */
+	for (int i = 0; i < PS2_TPAGE_COUNT; i++)
 	{
 		s_tpageCache[i].vramAddr = gsKit_vram_alloc(s_gs, gsKit_texture_size(256, 256, GS_PSM_T4), GSKIT_ALLOC_USERBUFFER);
-		s_tpageCache[i].page = -1;
+		s_tpageCache[i].page = (s16)i;
 		s_tpageCache[i].valid = 0;
 		s_tpageCache[i].gen = 0;
 		s_tpageCache[i].lastUsed = 0;
 	}
 
-	/* Pre-allocate GS eDRAM slots for CLUT cache (64 x 1 KiB = 64 KiB) */
+	/* Pre-allocate GS eDRAM slots for CLUT cache (128 x 1 KiB = 128 KiB) */
 	for (int i = 0; i < PS2_CLUT_CACHE_SLOTS; i++)
 	{
 		s_clutCache[i].vramAddr = gsKit_vram_alloc(s_gs, gsKit_texture_size(16, 16, GS_PSM_CT32), GSKIT_ALLOC_USERBUFFER);
@@ -587,6 +590,11 @@ void NativeRenderer_BeginScene(void)
 		return;
 	}
 
+	/* Reset per-frame GS state caches */
+	s_lastScissorX0 = -1;
+	s_lastEnableBlend = -1;
+	s_lastAlphaCutout = -1;
+	s_lastBlendMode = (BlendMode)-1;
 	PS2Renderer_SetScissor(0, PS2_SCREEN_WIDTH - 1, 0, PS2_SCREEN_HEIGHT - 1);
 }
 
