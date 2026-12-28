@@ -5,6 +5,18 @@
 #include <macros.h>
 #include <psx/psx_prelude.h>
 
+#ifdef USE_60FPS
+#define FPS_DOUBLE(x)     ((x) * 2)
+#define FPS_HALF(x)       ((x) / 2)
+#define FPS_LEFTSHIFT(x)  ((x) - 1)
+#define FPS_RIGHTSHIFT(x) ((x) + 1)
+#else
+#define FPS_DOUBLE(x)     (x)
+#define FPS_HALF(x)       (x)
+#define FPS_LEFTSHIFT(x)  (x)
+#define FPS_RIGHTSHIFT(x) (x)
+#endif
+
 // Project-owned helpers layered on top of the PSX-shaped SDK headers.
 #include <ctr_math.h>
 #include <ctr_gte.h>

@@ -846,22 +846,23 @@ internal bool NativeGpu_RectOverlaps(int ax, int ay, int aw, int ah, int bx, int
 	return (aw > 0) && (ah > 0) && (bw > 0) && (bh > 0) && (ax < bx + bw) && (bx < ax + aw) && (ay < by + bh) && (by < ay + ah);
 }
 
-internal bool NativeGpu_TPageOverlapsActiveDrawPage(int tpage)
+internal inline bool NativeGpu_TPageOverlapsActiveDrawPage(int tpage)
 {
-	const int pageX = (tpage & 0xf) << 6;
-	const int pageY = (tpage & 0x10) ? 0x100 : 0;
-	const int pageW = 0x100;
-	const int pageH = 0x100;
+	/* Fast path: 99.9% of polygons are 4-bit or 8-bit, not 16-bit framebuffer feedback */
+	if (((tpage >> 7) & 0x3) < 2)
+	{
+		return false;
+	}
 
 	if (!activeDrawEnv.dfe)
 	{
 		return false;
 	}
 
-	if (GetTPageFormat(tpage) != TF_16_BIT)
-	{
-		return false;
-	}
+	const int pageX = (tpage & 0xf) << 6;
+	const int pageY = (tpage & 0x10) ? 0x100 : 0;
+	const int pageW = 0x100;
+	const int pageH = 0x100;
 
 	return NativeGpu_RectOverlaps(pageX, pageY, pageW, pageH, activeDrawEnv.clip.x, activeDrawEnv.clip.y, activeDrawEnv.clip.w, activeDrawEnv.clip.h);
 }
@@ -1259,6 +1260,13 @@ void ParsePrimitivesLinkedList(u32 *p, int singlePrimitive)
 			}
 
 			u8 *nextPacket = nextPrim(basePacket);
+#if defined(CTR_PS2)
+			/* nextPrim() already resolved through NativeGpuLinks_ToHostPointer(), which returns NULL if unregistered */
+			if (nextPacket == NULL)
+			{
+				break;
+			}
+#else
 			if (!NativeGpu_IsValidOTLink((uintptr_t)nextPacket))
 			{
 				char packetRegion[64];
@@ -1271,6 +1279,7 @@ void ParsePrimitivesLinkedList(u32 *p, int singlePrimitive)
 				                 NativeGpu_ReadPacketWordForLog((uintptr_t)basePacket, 2), NativeGpu_ReadPacketWordForLog((uintptr_t)basePacket, 3));
 				break;
 			}
+#endif
 
 			basePacket = nextPacket;
 		}

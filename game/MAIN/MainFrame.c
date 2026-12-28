@@ -110,7 +110,7 @@ void MainFrame_GameLogic(struct GameTracker *gGT, struct GamepadSystem *gGamepad
 			gGT->elapsedTimeMS = elapsedMs;
 			if (elapsedMs < 0)
 			{
-				gGT->elapsedTimeMS = 0x20;
+				gGT->elapsedTimeMS = FPS_HALF(0x20);
 			}
 			if (0x40 < gGT->elapsedTimeMS)
 			{
@@ -118,7 +118,7 @@ void MainFrame_GameLogic(struct GameTracker *gGT, struct GamepadSystem *gGamepad
 			}
 			if ((GAME_TRACKER->gameMode1_prevFrame & PAUSE_ALL) != 0)
 			{
-				gGT->elapsedTimeMS = 0x20;
+				gGT->elapsedTimeMS = FPS_HALF(0x20);
 			}
 #if defined(CTR_NATIVE) && defined(CTR_INTERNAL)
 			// NOTE(aalhendi): Replay playback must not let host RCNT timing decide
@@ -146,9 +146,9 @@ void MainFrame_GameLogic(struct GameTracker *gGT, struct GamepadSystem *gGamepad
 						else
 						{
 							timerOrEndMode = GAME_TRACKER->timer;
-							if (timerOrEndMode == (timerOrEndMode / 6) * 6)
+							if (timerOrEndMode == (timerOrEndMode / FPS_DOUBLE(6)) * FPS_DOUBLE(6))
 							{
-								if (timerOrEndMode == (timerOrEndMode / 0xc) * 0xc)
+								if (timerOrEndMode == (timerOrEndMode / FPS_DOUBLE(0xc)) * FPS_DOUBLE(0xc))
 								{
 									OtherFX_Play_LowLevel(0x40, '\0', 0x8c9080);
 								}
@@ -268,7 +268,15 @@ void MainFrame_GameLogic(struct GameTracker *gGT, struct GamepadSystem *gGamepad
 										stageFuncAddress = (u8 *)((u32)stageDriver + (u32)driverFuncOffset);
 										driverStageFunc = *(DriverFunc *)(stageFuncAddress + offsetof(struct Driver, funcPtrs));
 										if (driverStageFunc != 0)
+										{
 											driverStageFunc(bucketThread, stageDriver);
+#ifdef USE_60FPS
+											if ((driverStageFunc == VehFrameProc_Driving) && (stageDriver->instSelf != NULL) && (stageDriver->instSelf->animIndex == 3))
+											{
+												stageDriver->matrixIndex >>= 1;
+											}
+#endif
+										}
 									}
 									bucketThread = bucketThread->siblingThread;
 								} while (bucketThread != 0);
@@ -286,6 +294,33 @@ void MainFrame_GameLogic(struct GameTracker *gGT, struct GamepadSystem *gGamepad
 		{
 			struct GameTracker *particleTracker = GAME_TRACKER;
 			particleTracker->unk1cc4[4] = (u32)(particleTracker->unk1cc4[4] * 10000) / 0x147e;
+#ifdef USE_60FPS
+			for (struct Particle *p = particleTracker->particleList_ordinary; p != NULL; p = p->next)
+			{
+				if ((p->flagsAxis & (1u << 0xA)) != 0)
+				{
+					if (p->axis[0x9].startVal != 0)
+					{
+						continue;
+					}
+					p->axis[0x9].startVal = 4;
+				}
+				else
+				{
+					if (p->axis[0xA].startVal != 0)
+					{
+						continue;
+					}
+					p->axis[0xA].startVal = 4;
+				}
+				p->framesLeftInLife = (s16)(p->framesLeftInLife * 2);
+				for (int axis = 0; axis < 0xb; axis++)
+				{
+					p->axis[axis].velocity /= 2;
+					p->axis[axis].accel /= 2;
+				}
+			}
+#endif
 			MAIN_FRAME_PARTICLE_UPDATE(particleTracker);
 		}
 	}
@@ -431,7 +466,7 @@ void MainFrame_GameLogic(struct GameTracker *gGT, struct GamepadSystem *gGamepad
 					ElimBG_Deactivate(GAME_TRACKER);
 
 					RECTMENU_Hide(ptrActiveMenu);
-					GAME_TRACKER->cooldownFromUnpauseUntilPause = 5;
+					GAME_TRACKER->cooldownFromUnpauseUntilPause = FPS_DOUBLE(5);
 				}
 			}
 		}
@@ -472,7 +507,7 @@ void MainFrame_GameLogic(struct GameTracker *gGT, struct GamepadSystem *gGamepad
 
 												MainFreeze_IfPressStart();
 
-												GAME_TRACKER->cooldownfromPauseUntilUnpause = 5;
+												GAME_TRACKER->cooldownfromPauseUntilUnpause = FPS_DOUBLE(5);
 											}
 
 											padPlayers = gGT->numPlyrCurrGame;

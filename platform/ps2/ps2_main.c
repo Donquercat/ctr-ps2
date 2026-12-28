@@ -36,11 +36,12 @@
 
 #include <platform.h>
 
-/* Include GTE core & inline COP2 helpers BEFORE game_unity.h so ee-gcc -O3 can
- * inline MTC2/MFC2/CTC2/CFC2 (collapsing constant reg switches into 1-cycle ops)! */
+/* Include GTE core, inline COP2, and OT link helpers BEFORE game_unity.h so ee-gcc -O3 can
+ * inline MTC2/MFC2/CTC2/CFC2 and addPrim/ClearOTagR link lookups across all game code! */
 #include <psx/inline_c.h>
 #include "platform/native_gte_core.c"
 #include "platform/native_inline_c.c"
+#include "platform/native_gpu_links.c"
 
 #include "game/game_unity.h"
 
@@ -52,7 +53,6 @@
 #include "platform/native_audio.c"
 #include "platform/native_memory.c"
 #include "platform/native_cd.c"
-#include "platform/native_gpu_links.c"
 #include "platform/native_gpu.c"
 #include "platform/native_libapi.c"
 #include "platform/native_libetc.c"

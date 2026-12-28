@@ -14,6 +14,12 @@ EE_CFLAGS := -std=gnu17 -O3 -DNDEBUG -fomit-frame-pointer -G0 \
 	-Wall -Wno-unused-function -Wno-unused-variable -Wno-sign-compare \
 	-Wno-missing-braces -Wno-switch
 
+USE_60FPS ?= 1
+
+ifeq ($(USE_60FPS),1)
+EE_CFLAGS += -DUSE_60FPS
+endif
+
 ifeq ($(PS2_480P),1)
 EE_CFLAGS += -DCTR_PS2_480P
 endif

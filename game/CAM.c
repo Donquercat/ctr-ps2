@@ -322,7 +322,7 @@ void CAM_StartOfRace(struct CameraDC *cDC)
 		cDC->trackPathProgress = 0;
 		cDC->transitionBlend = 0;
 
-		cDC->transitionFrameCount = 0x1E;
+		cDC->transitionFrameCount = FPS_DOUBLE(0x1E);
 		cDC->nearOrFar = 0;
 
 		// when camera reaches player, be zoomed in
@@ -336,7 +336,7 @@ void CAM_StartOfRace(struct CameraDC *cDC)
 		}
 		else
 		{
-			cDC->transitionFrame = 0xA5;
+			cDC->transitionFrame = FPS_DOUBLE(0xA5);
 		}
 	}
 
@@ -883,7 +883,7 @@ void CAM_FollowDriver_Normal(struct CameraDC *cDC, struct Driver *d, SVec3 *push
 		cDC->BlastedLerp.desiredRot.y = cDC->lookAtPos.y - (s16)scratchWork->camera.delta.y;
 		cDC->BlastedLerp.desiredRot.z = cDC->lookAtPos.z - (s16)scratchWork->camera.delta.z;
 
-		cDC->BlastedLerp.framesRemaining = 8;
+		cDC->BlastedLerp.framesRemaining = FPS_DOUBLE(8);
 		cDC->BlastedLerp.boolLerpPending = 0;
 	}
 
@@ -900,7 +900,7 @@ void CAM_FollowDriver_Normal(struct CameraDC *cDC, struct Driver *d, SVec3 *push
 			cDC->BlastedLerp.desiredRot.y = cDC->lookAtPos.y - (s16)scratchWork->camera.delta.y;
 			cDC->BlastedLerp.desiredRot.z = cDC->lookAtPos.z - (s16)scratchWork->camera.delta.z;
 
-			cDC->BlastedLerp.framesRemaining = 8;
+			cDC->BlastedLerp.framesRemaining = FPS_DOUBLE(8);
 			cDC->BlastedLerp.boolLerpPending = 0;
 		}
 	}
@@ -930,13 +930,13 @@ void CAM_FollowDriver_Normal(struct CameraDC *cDC, struct Driver *d, SVec3 *push
 	// if frame countdown is not finished
 	if (cDC->BlastedLerp.boolLerpPending == 0 && cDC->BlastedLerp.framesRemaining != 0)
 	{
-		scratchWork->camera.pos.x += (cDC->BlastedLerp.desiredPos.x * cDC->BlastedLerp.framesRemaining) >> 3;
-		scratchWork->camera.pos.y += (cDC->BlastedLerp.desiredPos.y * cDC->BlastedLerp.framesRemaining) >> 3;
-		scratchWork->camera.pos.z += (cDC->BlastedLerp.desiredPos.z * cDC->BlastedLerp.framesRemaining) >> 3;
+		scratchWork->camera.pos.x += (cDC->BlastedLerp.desiredPos.x * cDC->BlastedLerp.framesRemaining) >> FPS_RIGHTSHIFT(3);
+		scratchWork->camera.pos.y += (cDC->BlastedLerp.desiredPos.y * cDC->BlastedLerp.framesRemaining) >> FPS_RIGHTSHIFT(3);
+		scratchWork->camera.pos.z += (cDC->BlastedLerp.desiredPos.z * cDC->BlastedLerp.framesRemaining) >> FPS_RIGHTSHIFT(3);
 
-		scratchWork->camera.delta.x += (cDC->BlastedLerp.desiredRot.x * cDC->BlastedLerp.framesRemaining) >> 3;
-		scratchWork->camera.delta.y += (cDC->BlastedLerp.desiredRot.y * cDC->BlastedLerp.framesRemaining) >> 3;
-		scratchWork->camera.delta.z += (cDC->BlastedLerp.desiredRot.z * cDC->BlastedLerp.framesRemaining) >> 3;
+		scratchWork->camera.delta.x += (cDC->BlastedLerp.desiredRot.x * cDC->BlastedLerp.framesRemaining) >> FPS_RIGHTSHIFT(3);
+		scratchWork->camera.delta.y += (cDC->BlastedLerp.desiredRot.y * cDC->BlastedLerp.framesRemaining) >> FPS_RIGHTSHIFT(3);
+		scratchWork->camera.delta.z += (cDC->BlastedLerp.desiredRot.z * cDC->BlastedLerp.framesRemaining) >> FPS_RIGHTSHIFT(3);
 
 		// decrease frame countdown
 		cDC->BlastedLerp.framesRemaining--;
@@ -968,8 +968,9 @@ void CAM_FollowDriver_Normal(struct CameraDC *cDC, struct Driver *d, SVec3 *push
 			if (smoothFrames != 0)
 			{
 				scratchWork->camera.pos.y =
-				    ((8 - smoothFrames) * scratchWork->camera.pos.y + smoothFrames * ((s32)cDC->heightSmoothing.startOffset + CTR_MipsSra(d->posCurr.y, 8))) >>
-				    3;
+				    ((FPS_DOUBLE(8) - smoothFrames) * scratchWork->camera.pos.y +
+				     smoothFrames * ((s32)cDC->heightSmoothing.startOffset + CTR_MipsSra(d->posCurr.y, 8))) >>
+				    FPS_RIGHTSHIFT(3);
 
 				cDC->heightSmoothing.framesRemaining += -1;
 			}
@@ -978,13 +979,13 @@ void CAM_FollowDriver_Normal(struct CameraDC *cDC, struct Driver *d, SVec3 *push
 		{
 			if (scratchWork->camera.pos.y < (s32)cDC->heightSmoothing.currentOffset + CTR_MipsSra(d->posCurr.y, 8))
 			{
-				cDC->heightSmoothing.framesRemaining = 8;
+				cDC->heightSmoothing.framesRemaining = FPS_DOUBLE(8);
 				cDC->heightSmoothing.startOffset = cDC->heightSmoothing.currentOffset;
 				scratchWork->camera.pos.y = (s32)cDC->heightSmoothing.startOffset + CTR_MipsSra(d->posCurr.y, 8);
 				goto afterHeightSmoothing;
 			}
 
-			cDC->heightSmoothing.framesRemaining = 8;
+			cDC->heightSmoothing.framesRemaining = FPS_DOUBLE(8);
 			cDC->heightSmoothing.startOffset = (s16)scratchWork->camera.pos.y - (s16)CTR_MipsSra(d->posCurr.y, 8);
 		}
 		cDC->heightSmoothing.currentOffset = (s16)scratchWork->camera.pos.y - CTR_MipsSra(d->posCurr.y, 8);
@@ -1016,7 +1017,7 @@ void CAM_FollowDriver_Normal(struct CameraDC *cDC, struct Driver *d, SVec3 *push
 
 			if (pb->rot.x < 0x800)
 			{
-				pb->rot.x += 0x10;
+				pb->rot.x += FPS_HALF(0x10);
 				if (pb->rot.x > 0x800)
 				{
 					pb->rot.x = 0x800;
@@ -1149,17 +1150,17 @@ void CAM_FollowDriver_Normal(struct CameraDC *cDC, struct Driver *d, SVec3 *push
 					flyInData.frameCount2 = 0x8e;
 					flyInData.ptrStart = cameraPath;
 					flyInData.ptrEnd = cameraPath + 0x354;
-					flyInData.frameCount1 = 0x96;
+					flyInData.frameCount1 = FPS_DOUBLE(0x96);
 
 					// which frame of fly-in you are in
-					flyInFrame = 0xa5 - cDC->transitionFrame;
+					flyInFrame = FPS_DOUBLE(0xa5) - cDC->transitionFrame;
 
-					if (flyInFrame > 0x96)
+					if (flyInFrame > FPS_DOUBLE(0x96))
 					{
-						flyInFrame = 0x96;
+						flyInFrame = FPS_DOUBLE(0x96);
 					}
 
-					CAM_StartLine_FlyIn(&flyInData, 0x96, flyInFrame, &targetPos, &targetRot);
+					CAM_StartLine_FlyIn(&flyInData, FPS_DOUBLE(0x96), flyInFrame, &targetPos, &targetRot);
 
 					blend = (s32)cDC->transitionBlend;
 				}
