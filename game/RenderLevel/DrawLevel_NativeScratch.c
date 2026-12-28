@@ -343,13 +343,13 @@ static inline u32 DrawLevelOvr1P_Select4x1ProjectedIndices(const struct QuadBloc
 	DrawLevelOvr1P_Scratch()->selected4x1TableWord = tableWord;
 
 #if defined(CTR_PS2)
-	/* sizeof(struct DrawLevelOvr1PScratchVertex) == 20; exact 1-cycle multiply-shift avoids 37-cycle MIPS div */
+	/* sizeof(struct DrawLevelOvr1PScratchVertex) == 20; exact 1-cycle multiply-shift (0xCCCD >> 20 = 1/20) */
 	{
 		const u32 sel = selector->selector;
-		indices[0] = (int)((((sel >> ((tableWord >> 24) & 0x1fu)) & 0xffu) * 0xCCCDu) >> 19);
-		indices[1] = (int)((((sel >> ((tableWord >> 16) & 0x1fu)) & 0xffu) * 0xCCCDu) >> 19);
-		indices[2] = (int)((((sel >> ((tableWord >> 8) & 0x1fu)) & 0xffu) * 0xCCCDu) >> 19);
-		indices[3] = (int)((((sel >> (tableWord & 0x1fu)) & 0xffu) * 0xCCCDu) >> 19);
+		indices[0] = (int)((((sel >> ((tableWord >> 24) & 0x1fu)) & 0xffu) * 0xCCCDu) >> 20);
+		indices[1] = (int)((((sel >> ((tableWord >> 16) & 0x1fu)) & 0xffu) * 0xCCCDu) >> 20);
+		indices[2] = (int)((((sel >> ((tableWord >> 8) & 0x1fu)) & 0xffu) * 0xCCCDu) >> 20);
+		indices[3] = (int)((((sel >> (tableWord & 0x1fu)) & 0xffu) * 0xCCCDu) >> 20);
 	}
 #else
 	for (s32 vertexIndex = 0; vertexIndex < 4; vertexIndex++)

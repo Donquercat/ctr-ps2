@@ -17,6 +17,7 @@
 extern u32 gte_leadingzerocount(u32 lzcs);
 extern u32 g_ps2GteSubpixXY[3];
 extern u8 g_ps2GteSubpixValid[3];
+extern u8 g_ps2GteMatDirty;
 extern void GTE_FastRTPT_SF1_LM0(void);
 extern void GTE_FastRTPS_SF1_LM0(void);
 extern void GTE_FastRT_TR_V0(void);
@@ -128,6 +129,10 @@ static inline void CTC2(unsigned int value, int reg)
 	}
 
 	gteRegs.CP2C.p[reg].d = value;
+	if (((unsigned)reg <= 7u) || ((unsigned)(reg - 24) <= 2u))
+	{
+		g_ps2GteMatDirty = 1;
+	}
 }
 
 static inline void CTC2_S(int value, int reg)

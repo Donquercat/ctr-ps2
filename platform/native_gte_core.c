@@ -40,9 +40,39 @@ GTERegisters gteRegs;
 #define PS2_SUBPIX_TABLE_SIZE 131072u
 u32 g_ps2GteSubpixXY[3] = {0, 0, 0};
 u8 g_ps2GteSubpixValid[3] = {0, 0, 0};
+u8 g_ps2GteMatDirty = 1;
 u32 g_ps2SubpixXY[PS2_SUBPIX_TABLE_SIZE];
 u32 g_ps2SubpixTag[PS2_SUBPIX_TABLE_SIZE];
 u32 g_ps2SubpixFrameGen = 1;
+
+static float s_fR11, s_fR12, s_fR13;
+static float s_fR21, s_fR22, s_fR23;
+static float s_fR31, s_fR32, s_fR33;
+static float s_fTx, s_fTy, s_fTz;
+static float s_fH16, s_fOfx16, s_fOfy16;
+static u32 s_hVal;
+
+internal void GTE_UpdateFloatCache_PS2(void)
+{
+	const float inv4096 = 1.0f / 4096.0f;
+	s_fR11 = (float)C2_R11 * inv4096;
+	s_fR12 = (float)C2_R12 * inv4096;
+	s_fR13 = (float)C2_R13 * inv4096;
+	s_fR21 = (float)C2_R21 * inv4096;
+	s_fR22 = (float)C2_R22 * inv4096;
+	s_fR23 = (float)C2_R23 * inv4096;
+	s_fR31 = (float)C2_R31 * inv4096;
+	s_fR32 = (float)C2_R32 * inv4096;
+	s_fR33 = (float)C2_R33 * inv4096;
+	s_fTx = (float)C2_TRX;
+	s_fTy = (float)C2_TRY;
+	s_fTz = (float)C2_TRZ;
+	s_hVal = (u32)(u16)C2_H;
+	s_fH16 = (float)(s32)s_hVal * 16.0f;
+	s_fOfx16 = (float)C2_OFX * inv4096;
+	s_fOfy16 = (float)C2_OFY * inv4096;
+	g_ps2GteMatDirty = 0;
+}
 #endif
 
 global_variable int m_sf;
@@ -378,17 +408,18 @@ internal int GTE_RotTransPers(int idx, int lm)
 void GTE_FastRTPT_SF1_LM0(void)
 {
 #if defined(CTR_PS2)
-	const float inv4096 = 1.0f / 4096.0f;
-	const float fR11 = (float)C2_R11 * inv4096, fR12 = (float)C2_R12 * inv4096, fR13 = (float)C2_R13 * inv4096;
-	const float fR21 = (float)C2_R21 * inv4096, fR22 = (float)C2_R22 * inv4096, fR23 = (float)C2_R23 * inv4096;
-	const float fR31 = (float)C2_R31 * inv4096, fR32 = (float)C2_R32 * inv4096, fR33 = (float)C2_R33 * inv4096;
-	const float fTx = (float)C2_TRX;
-	const float fTy = (float)C2_TRY;
-	const float fTz = (float)C2_TRZ;
-	const u32 hVal = (u32)(u16)C2_H;
-	const float fH16 = (float)(s32)hVal * 16.0f;
-	const float fOfx16 = (float)C2_OFX * inv4096;
-	const float fOfy16 = (float)C2_OFY * inv4096;
+	if (g_ps2GteMatDirty)
+	{
+		GTE_UpdateFloatCache_PS2();
+	}
+	const float fR11 = s_fR11, fR12 = s_fR12, fR13 = s_fR13;
+	const float fR21 = s_fR21, fR22 = s_fR22, fR23 = s_fR23;
+	const float fR31 = s_fR31, fR32 = s_fR32, fR33 = s_fR33;
+	const float fTx = s_fTx, fTy = s_fTy, fTz = s_fTz;
+	const u32 hVal = s_hVal;
+	const float fH16 = s_fH16;
+	const float fOfx16 = s_fOfx16;
+	const float fOfy16 = s_fOfy16;
 	u32 flag = 0;
 
 	const u16 sz0 = C2_SZ3;
@@ -584,12 +615,15 @@ void GTE_FastRTPT_SF1_LM0(void)
 #if defined(CTR_PS2)
 internal inline void GTE_FastRTPS_FloatCommon_PS2(float fvx, float fvy, float fvz)
 {
-	const float inv4096 = 1.0f / 4096.0f;
+	if (g_ps2GteMatDirty)
+	{
+		GTE_UpdateFloatCache_PS2();
+	}
 	u32 flag = 0;
 
-	const float cx = (float)C2_TRX + ((float)C2_R11 * fvx + (float)C2_R12 * fvy + (float)C2_R13 * fvz) * inv4096;
-	const float cy = (float)C2_TRY + ((float)C2_R21 * fvx + (float)C2_R22 * fvy + (float)C2_R23 * fvz) * inv4096;
-	const float cz = (float)C2_TRZ + ((float)C2_R31 * fvx + (float)C2_R32 * fvy + (float)C2_R33 * fvz) * inv4096;
+	const float cx = s_fTx + s_fR11 * fvx + s_fR12 * fvy + s_fR13 * fvz;
+	const float cy = s_fTy + s_fR21 * fvx + s_fR22 * fvy + s_fR23 * fvz;
+	const float cz = s_fTz + s_fR31 * fvx + s_fR32 * fvy + s_fR33 * fvz;
 
 	const s32 mac1 = (s32)cx;
 	const s32 mac2 = (s32)cy;
@@ -620,12 +654,11 @@ internal inline void GTE_FastRTPS_FloatCommon_PS2(float fvx, float fvy, float fv
 	C2_SZ2 = C2_SZ3;
 	C2_SZ3 = szCur;
 
-	const u32 hVal = (u32)(u16)C2_H;
 	float invZ16;
 	int divOv = 0;
-	if ((hVal < ((u32)szCur << 1)) && (cz > 0.5f))
+	if ((s_hVal < ((u32)szCur << 1)) && (cz > 0.5f))
 	{
-		invZ16 = ((float)(s32)hVal * 16.0f) / cz;
+		invZ16 = s_fH16 / cz;
 	}
 	else
 	{
@@ -634,8 +667,8 @@ internal inline void GTE_FastRTPS_FloatCommon_PS2(float fvx, float fvy, float fv
 		divOv = 1;
 	}
 
-	const float fsx16 = (float)C2_OFX * inv4096 + cx * invZ16;
-	const float fsy16 = (float)C2_OFY * inv4096 + cy * invZ16;
+	const float fsx16 = s_fOfx16 + cx * invZ16;
+	const float fsy16 = s_fOfy16 + cy * invZ16;
 
 	s32 sx16, sy16;
 	if (fsx16 > 16368.0f) { flag |= (1u << 31) | (1u << 14); sx16 = 16368; }

@@ -55,6 +55,9 @@ void InitGeom(void)
 	C2_DQB = 340;
 	C2_OFX = 0;
 	C2_OFY = 0;
+#if defined(CTR_PS2)
+	g_ps2GteMatDirty = 1;
+#endif
 }
 
 void SetGeomScreen(int h)
