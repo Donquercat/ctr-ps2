@@ -58,7 +58,9 @@ extern void StopPAD(void);
 extern void EnablePAD(void);
 extern void DisablePAD(void);
 
+#if !defined(CTR_PS2)
 extern void FlushCache(void);
+#endif
 extern void ReturnFromException(void);
 #if !defined(CTR_NATIVE)
 extern int EnterCriticalSection(void);

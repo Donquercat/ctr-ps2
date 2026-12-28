@@ -45,7 +45,7 @@
 
 /* Globals referenced by shared native_gpu.c / platform code */
 int g_cfg_bilinearFiltering = 0;
-int g_dbg_emulatorPaused = 0;
+extern int g_dbg_emulatorPaused;
 int g_dbg_texturelessMode = 0;
 int g_dbg_wireframeMode = 0;
 int g_windowWidth = PS2_SCREEN_WIDTH;
@@ -240,9 +240,11 @@ internal void PS2Renderer_SetScissor(int x0, int x1, int y0, int y1)
 		return;
 	}
 
-	u64 *p_data = (u64 *)gsKit_heap_alloc(s_gs, 1, 16, GSKIT_GIF_PRIM_AD);
+	u64 *p_data = (u64 *)gsKit_heap_alloc(s_gs, 1, 32, GIF_AD);
 	if (p_data != NULL)
 	{
+		*p_data++ = GIF_TAG_AD(1);
+		*p_data++ = GIF_AD;
 		*p_data++ = GS_SETREG_SCISSOR(x0, x1, y0, y1);
 		*p_data++ = GS_SCISSOR_1;
 	}
@@ -259,24 +261,11 @@ internal void PS2Renderer_ApplyAlphaAndTest(int enableBlend, int enableAlphaCuto
 	s_gs->PrimAlphaEnable = enableBlend ? GS_SETTING_ON : GS_SETTING_OFF;
 
 	/* Configure GS TEST_1 register: alpha cutout (discard alpha == 0) when textured */
-	{
-		u64 *p_data = (u64 *)gsKit_heap_alloc(s_gs, 1, 16, GSKIT_GIF_PRIM_AD);
-		if (p_data != NULL)
-		{
-			u64 testReg = GS_SETREG_TEST(
-			    enableAlphaCutout ? 1 : 0, /* ATE: alpha test enable */
-			    enableAlphaCutout ? 4 : 1, /* ATST: 4 = GREATER, 1 = ALWAYS */
-			    0x00,                      /* AREF: 0 */
-			    0,                         /* AFAIL: KEEP */
-			    0,                         /* DATE */
-			    0,                         /* DATM */
-			    0,                         /* ZTE: off (OT sorted) */
-			    1                          /* ZTST: ALWAYS */
-			);
-			*p_data++ = testReg;
-			*p_data++ = GS_TEST_1;
-		}
-	}
+	s_gs->Test->ATE = enableAlphaCutout ? 1 : 0;
+	s_gs->Test->ATST = enableAlphaCutout ? 4 : 1; /* 4 = GREATER, 1 = ALWAYS */
+	s_gs->Test->AREF = 0x00;
+	s_gs->Test->AFAIL = 0; /* KEEP */
+	gsKit_set_test(s_gs, enableAlphaCutout ? GS_ATEST_ON : GS_ATEST_OFF);
 }
 
 /* Upload a PS1 TPage (64x256 16-bit halfwords) into a cached GS eDRAM slot */

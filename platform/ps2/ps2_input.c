@@ -92,7 +92,7 @@ internal void PS2Input_ConfigureDualShock(int port)
 			if (padInfoMode(port, 0, PAD_MODETABLE, i) == 7)
 			{
 				/* Switch DualShock 2 to analog mode (ID 0x73) and allow user toggle */
-				padSetMainMode(port, 0, PAD_MMODE_DUALSHOCK, PAD_MUNLOCK);
+				padSetMainMode(port, 0, PAD_MMODE_DUALSHOCK, PAD_MMODE_UNLOCK);
 				break;
 			}
 		}
