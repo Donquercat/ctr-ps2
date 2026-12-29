@@ -54,9 +54,15 @@ textured:
 	word = CTR_ReadU32LE(&texture->u0);
 	normalWork0 = CTR_ReadU32LE(&texture->u1);
 	normalWork1 = CTR_ReadU32LE(&texture->u2);
+#if defined(CTR_PS2)
+	CTR_WriteU32AlignedLE(normalCursor + 8, MFC2(12));
+	CTR_WriteU32AlignedLE(normalCursor + 20, MFC2(13));
+	CTR_WriteU32AlignedLE(normalCursor + 32, MFC2(14));
+#else
 	NORMAL_STORE_GTE(normalCursor, 8, 12);
 	NORMAL_STORE_GTE(normalCursor, 20, 13);
 	NORMAL_STORE_GTE(normalCursor, 32, 14);
+#endif
 	CTR_WriteU32AlignedLE(normalCursor + 12, word);
 	CTR_WriteU32AlignedLE(normalCursor + 24, normalWork0);
 	CTR_WriteU32AlignedLE(normalCursor + 36, normalWork1);
@@ -77,6 +83,14 @@ textured:
 	CTR_WriteU32AlignedLE(normalCursor + 4, word);
 	NORMAL_STORE_GTE(normalCursor, 16, 21);
 	NORMAL_STORE_GTE(normalCursor, 28, 22);
+#if defined(CTR_PS2)
+	{
+		POLY_GT3 *_gt3 = (POLY_GT3 *)normalCursor;
+		_gt3->p1 = g_ps2GteSubpixValid[0] ? PS2Subpix_PackFrac(g_ps2GteSubpixXY[0]) : 0u;
+		_gt3->p2 = g_ps2GteSubpixValid[1] ? PS2Subpix_PackFrac(g_ps2GteSubpixXY[1]) : 0u;
+		_gt3->pad2 = (u16)((PS2_SUBPIX_MAGIC << 8) | (g_ps2GteSubpixValid[2] ? PS2Subpix_PackFrac(g_ps2GteSubpixXY[2]) : 0u));
+	}
+#endif
 	normalWork1 = 40;
 	RB_PACKET_FINISH_TEXTURED();
 

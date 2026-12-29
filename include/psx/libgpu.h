@@ -154,8 +154,30 @@ static inline void CTR_GPU_WriteTagAddrToken(void *p, u32 token)
 	CTR_GPU_WriteTagWord((p), (CTR_GPU_ReadTagWord(p) & 0xff000000u) | (token & 0x00ffffffu));
 }
 
+#if defined(CTR_PS2)
+extern uint32_t g_ps2LinkTokStart;
+extern uint32_t g_ps2LinkTokEnd;
+extern uintptr_t g_ps2LinkTokDelta;
+
+static inline void *PS2_NextPrimFast(const void *p)
+{
+	const u32 tok = CTR_GPU_ReadTagWord(p) & 0x00ffffffu;
+	if (tok == 0x00ffffffu)
+	{
+		return NULL;
+	}
+	if ((tok >= g_ps2LinkTokStart) && (tok < g_ps2LinkTokEnd))
+	{
+		return (void *)(g_ps2LinkTokDelta + (uintptr_t)tok);
+	}
+	return NativeGpuLinks_ToHostPointer(tok);
+}
+#define isendprim(p)      ((CTR_GPU_ReadTagWord(p) & 0x00ffffffu) == 0x00ffffffu)
+#define nextPrim(p)       PS2_NextPrimFast(p)
+#else
 #define isendprim(p)      NativeGpuLinks_IsTerminator(CTR_GPU_ReadTagWord(p) & 0x00ffffffu)
 #define nextPrim(p)       NativeGpuLinks_ToHostPointer(CTR_GPU_ReadTagWord(p) & 0x00ffffffu)
+#endif
 
 #define setaddr(p, _addr) CTR_GPU_WriteTagAddrToken((p), NativeGpuLinks_FromHostPointer((const void *)(u32)(_addr)))
 #define getaddr(p)        (u32)(CTR_GPU_ReadTagWord(p) & 0x00ffffffu)

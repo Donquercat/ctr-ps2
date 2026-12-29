@@ -26,6 +26,11 @@ global_variable uint32_t s_nativeGpuLinkNextToken = NATIVE_GPU_LINK_FIRST_DYNAMI
 // unchanged. Index (not pointer) so it stays valid if the range array is reset.
 global_variable int s_lastHostRangeHit = 0;
 global_variable int s_lastTokenRangeHit = 0;
+#if defined(CTR_PS2)
+uint32_t g_ps2LinkTokStart = 0;
+uint32_t g_ps2LinkTokEnd = 0;
+uintptr_t g_ps2LinkTokDelta = 0;
+#endif
 
 static int NativeGpuLinks_AlignTokenSize(size_t size, uint32_t *tokenSizeOut)
 {
@@ -50,6 +55,11 @@ void NativeGpuLinks_Reset(void)
 	s_nativeGpuLinkNextToken = NATIVE_GPU_LINK_FIRST_DYNAMIC_TOKEN;
 	s_lastHostRangeHit = 0;
 	s_lastTokenRangeHit = 0;
+#if defined(CTR_PS2)
+	g_ps2LinkTokStart = 0;
+	g_ps2LinkTokEnd = 0;
+	g_ps2LinkTokDelta = 0;
+#endif
 }
 
 int NativeGpuLinks_IsTerminator(uint32_t token)
@@ -153,6 +163,11 @@ static const struct NativeGpuLinkRange *NativeGpuLinks_FindTokenRange(uint32_t t
 		if ((token >= range->tokenStart) && (token < range->tokenEnd))
 		{
 			s_lastTokenRangeHit = i;
+#if defined(CTR_PS2)
+			g_ps2LinkTokStart = range->tokenStart;
+			g_ps2LinkTokEnd = range->tokenEnd;
+			g_ps2LinkTokDelta = range->hostStart - (uintptr_t)range->tokenStart;
+#endif
 			return range;
 		}
 	}

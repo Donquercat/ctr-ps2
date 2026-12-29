@@ -172,6 +172,9 @@ static void RenderBucket_DrawFunc_NormalAlt(struct RenderBucketDrawContext *ctx)
 	// This is the alternate 0x8006a6b8-0x8006a8e0 entry inside
 	// RenderBucket_DrawFunc_Normal; native uses the explicit split-vertex ABI.
 	pCmd++;
+#if defined(CTR_PS2)
+	PS2RBVertCache_Bind(ctx);
+#endif
 
 	while (*pCmd != 0xffffffff)
 	{

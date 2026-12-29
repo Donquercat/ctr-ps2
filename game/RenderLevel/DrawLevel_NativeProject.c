@@ -701,9 +701,9 @@ static inline void DrawLevelOvr1P_WriteProjectedGT3(POLY_GT3 *poly, const struct
 	CtrGpu_WritePackedXY(&poly->x2, DrawLevelOvr1P_PackProjectedSxy(&projected[indices[2]]));
 	CtrGpu_WritePackedUVWord(&poly->u2, uv2);
 #if defined(CTR_PS2)
-	DLSubpix_PublishToPrim(&poly->x0, &projected[indices[0]].posScreen[0]);
-	DLSubpix_PublishToPrim(&poly->x1, &projected[indices[1]].posScreen[0]);
-	DLSubpix_PublishToPrim(&poly->x2, &projected[indices[2]].posScreen[0]);
+	poly->p1 = DLSubpix_GetFracByte(&projected[indices[0]].posScreen[0]);
+	poly->p2 = DLSubpix_GetFracByte(&projected[indices[1]].posScreen[0]);
+	poly->pad2 = (u16)((PS2_SUBPIX_MAGIC << 8) | DLSubpix_GetFracByte(&projected[indices[2]].posScreen[0]));
 #endif
 }
 
@@ -715,7 +715,8 @@ static inline void DrawLevelOvr1P_WriteProjectedGT4(POLY_GT4 *poly, const struct
 	CtrGpu_WritePackedXY(&poly->x3, DrawLevelOvr1P_PackProjectedSxy(&projected[indices[3]]));
 	CtrGpu_WritePackedUVWord(&poly->u3, uv2 >> 16);
 #if defined(CTR_PS2)
-	DLSubpix_PublishToPrim(&poly->x3, &projected[indices[3]].posScreen[0]);
+	poly->p3 = (u8)poly->pad2;
+	poly->pad3 = (u16)((PS2_SUBPIX_MAGIC << 8) | DLSubpix_GetFracByte(&projected[indices[3]].posScreen[0]));
 #endif
 }
 

@@ -212,9 +212,9 @@ static void DrawLevelOvr1P_WriteClipRecordGT3(POLY_GT3 *poly, const struct DrawL
 	CtrGpu_WritePackedXY(&poly->x2, DrawLevelOvr1P_PackProjectedSxy(&emit[2]));
 	CtrGpu_WritePackedUVWord(&poly->u2, uv2);
 #if defined(CTR_PS2)
-	if (s_clipEmitSubpixValid[0]) PS2Subpix_StoreXY(&poly->x0, s_clipEmitSubpixXY[0]);
-	if (s_clipEmitSubpixValid[1]) PS2Subpix_StoreXY(&poly->x1, s_clipEmitSubpixXY[1]);
-	if (s_clipEmitSubpixValid[2]) PS2Subpix_StoreXY(&poly->x2, s_clipEmitSubpixXY[2]);
+	poly->p1 = s_clipEmitSubpixValid[0] ? PS2Subpix_PackFrac(s_clipEmitSubpixXY[0]) : 0u;
+	poly->p2 = s_clipEmitSubpixValid[1] ? PS2Subpix_PackFrac(s_clipEmitSubpixXY[1]) : 0u;
+	poly->pad2 = (u16)((PS2_SUBPIX_MAGIC << 8) | (s_clipEmitSubpixValid[2] ? PS2Subpix_PackFrac(s_clipEmitSubpixXY[2]) : 0u));
 #endif
 }
 
@@ -225,7 +225,8 @@ static void DrawLevelOvr1P_WriteClipRecordGT4(POLY_GT4 *poly, const struct DrawL
 	CtrGpu_WritePackedXY(&poly->x3, DrawLevelOvr1P_PackProjectedSxy(&emit[3]));
 	CtrGpu_WritePackedUVWord(&poly->u3, DrawLevelOvr1P_GetClipRecordSignedUvWord(&emit[3]));
 #if defined(CTR_PS2)
-	if (s_clipEmitSubpixValid[3]) PS2Subpix_StoreXY(&poly->x3, s_clipEmitSubpixXY[3]);
+	poly->p3 = (u8)poly->pad2;
+	poly->pad3 = (u16)((PS2_SUBPIX_MAGIC << 8) | (s_clipEmitSubpixValid[3] ? PS2Subpix_PackFrac(s_clipEmitSubpixXY[3]) : 0u));
 #endif
 }
 

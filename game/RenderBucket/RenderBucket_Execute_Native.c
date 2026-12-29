@@ -8,7 +8,12 @@ void RenderBucket_Execute(void *bucketEntry, struct PrimMem *primMem)
 	scratch->pushBufferPtr32 = 0;
 	for (; entry->inst != 0; entry++)
 	{
+#if defined(CTR_PS2)
+		/* Avoid zeroing 3.5 KiB stack/packedStack per instance (~350 KiB/frame); PrepareDrawContext initializes all live scalars */
+		struct RenderBucketDrawContext ctx;
+#else
 		struct RenderBucketDrawContext ctx = {0};
+#endif
 
 		scratch->nextEntryPtr32 = (u32)(entry + 1);
 

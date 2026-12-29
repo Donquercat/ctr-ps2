@@ -111,8 +111,9 @@ static inline void CTR_GteLoadLVL(const s32 *v)
 }
 
 #if defined(CTR_PS2)
-#define PS2_SUBPIX_TABLE_SIZE 131072u
+#define PS2_SUBPIX_TABLE_SIZE 16384u
 #define PS2_SUBPIX_TABLE_MASK (PS2_SUBPIX_TABLE_SIZE - 1u)
+#define PS2_SUBPIX_MAGIC      0xA5u
 extern u32 g_ps2GteSubpixXY[3];
 extern u8 g_ps2GteSubpixValid[3];
 extern u32 g_ps2SubpixXY[PS2_SUBPIX_TABLE_SIZE];
@@ -123,9 +124,21 @@ extern u32 GTE_ProjectPointFast_PS2(float fvx, float fvy, float fvz, s16 *outSxy
 extern u32 GTE_ProjectTripleFast_PS2(const s16 *p0, const s16 *p1, const s16 *p2, s16 *sxy0, s16 *sxy1, s16 *sxy2, u32 *sub0, u32 *sub1, u32 *sub2,
                                      u32 *d0, u32 *d1, u32 *d2);
 
+static inline u8 PS2Subpix_PackFrac(u32 xy16)
+{
+	return (u8)((xy16 & 0xFu) | (((xy16 >> 16) & 0xFu) << 4));
+}
+
+static inline u32 PS2Subpix_UnpackFrac(s16 x, s16 y, u8 frac)
+{
+	const s32 x16 = ((s32)x << 4) | (s32)(frac & 0xFu);
+	const s32 y16 = ((s32)y << 4) | (s32)(frac >> 4);
+	return ((u32)(u16)(s16)x16) | (((u32)(u16)(s16)y16) << 16);
+}
+
 static inline u32 PS2Subpix_MakeTag(const void *ptr)
 {
-	return (g_ps2SubpixFrameGen << 15) | (u32)(((uintptr_t)ptr >> 19) & 0x7FFFu);
+	return (g_ps2SubpixFrameGen << 15) | (u32)(((uintptr_t)ptr >> 16) & 0x7FFFu);
 }
 
 static inline void PS2Subpix_StoreXY(const void *ptr, u32 xy16)

@@ -153,12 +153,14 @@ static void RenderBucket_ReadNextFrameDeltaComponent(struct RenderBucketDrawCont
 typedef struct
 {
 	const char *vertData;
+	const char *nextVertData;
 	const u32 *deltaArray;
-	s16 posX;
-	s16 posY;
-	s16 posZ;
+	s16 posX, posY, posZ;
+	s16 nextPosX, nextPosY, nextPosZ;
 	u16 count;
 	u32 frameGen;
+	u8 isNextFrame;
+	u8 mvpZTop;
 	u8 complete;
 	struct RenderBucketPackedVertex packed[PS2_RB_VERT_CACHE_MAX_VERTS];
 } PS2RBVertCacheSlot;
@@ -177,21 +179,30 @@ static inline void PS2RBVertCache_Bind(struct RenderBucketDrawContext *ctx)
 	{
 		return;
 	}
-	if ((ctx->idpp->uncompressFunc != RB_RETAIL_UNCOMPRESS_NORMAL) &&
-	    !((ctx->idpp->uncompressFunc == RB_RETAIL_UNCOMPRESS_NEXTFRAME) &&
-	      ((ctx->idpp->ptrNextFrame == 0) || (ctx->nextVertData == 0))))
+
+	const int func = ctx->idpp->uncompressFunc;
+	const int isNext = (func == RB_RETAIL_UNCOMPRESS_NEXTFRAME) && (ctx->idpp->ptrNextFrame != 0) && (ctx->nextVertData != 0);
+	if ((func != RB_RETAIL_UNCOMPRESS_NORMAL) && (func != RB_RETAIL_UNCOMPRESS_NEXTFRAME))
 	{
 		return;
 	}
 
-	const uintptr_t h = ((uintptr_t)ctx->vertData >> 3) ^ ((uintptr_t)ctx->idpp->ptrDeltaArray >> 2);
+	const char *nextVert = isNext ? ctx->nextVertData : NULL;
+	const s16 npx = isNext ? ctx->idpp->ptrNextFrame->pos.x : 0;
+	const s16 npy = isNext ? ctx->idpp->ptrNextFrame->pos.y : 0;
+	const s16 npz = isNext ? ctx->idpp->ptrNextFrame->pos.z : 0;
+	const u8 zTop = isNext ? (u8)((u32)ctx->idpp->mvp.t[2] >> 24) : 0u;
+
+	const uintptr_t h = ((uintptr_t)ctx->vertData >> 3) ^ ((uintptr_t)nextVert >> 3) ^ ((uintptr_t)ctx->idpp->ptrDeltaArray >> 2);
 	PS2RBVertCacheSlot *slot = &s_ps2RbVertCache[h & (PS2_RB_VERT_CACHE_SLOTS - 1u)];
 	if (slot->complete &&
+	    (slot->isNextFrame == (u8)isNext) &&
 	    (slot->vertData == ctx->vertData) &&
+	    (slot->nextVertData == nextVert) &&
 	    (slot->deltaArray == (const u32 *)ctx->idpp->ptrDeltaArray) &&
-	    (slot->posX == ctx->mf->pos.x) &&
-	    (slot->posY == ctx->mf->pos.y) &&
-	    (slot->posZ == ctx->mf->pos.z) &&
+	    (slot->posX == ctx->mf->pos.x) && (slot->posY == ctx->mf->pos.y) && (slot->posZ == ctx->mf->pos.z) &&
+	    (slot->nextPosX == npx) && (slot->nextPosY == npy) && (slot->nextPosZ == npz) &&
+	    (slot->mvpZTop == zTop) &&
 	    (((g_ps2SubpixFrameGen - slot->frameGen) & 0x1FFFFu) <= 4u))
 	{
 		slot->frameGen = g_ps2SubpixFrameGen;
@@ -202,10 +213,16 @@ static inline void PS2RBVertCache_Bind(struct RenderBucketDrawContext *ctx)
 	}
 
 	slot->vertData = ctx->vertData;
+	slot->nextVertData = nextVert;
 	slot->deltaArray = (const u32 *)ctx->idpp->ptrDeltaArray;
 	slot->posX = ctx->mf->pos.x;
 	slot->posY = ctx->mf->pos.y;
 	slot->posZ = ctx->mf->pos.z;
+	slot->nextPosX = npx;
+	slot->nextPosY = npy;
+	slot->nextPosZ = npz;
+	slot->isNextFrame = (u8)isNext;
+	slot->mvpZTop = zTop;
 	slot->count = 0;
 	slot->complete = 0;
 	slot->frameGen = g_ps2SubpixFrameGen;

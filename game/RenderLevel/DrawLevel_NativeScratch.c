@@ -78,11 +78,11 @@ static u32 sDrawLevelOvr1P_MosaicReloadSpanOverride;
 static int sDrawLevelOvr1P_ListHandlersSeedRenderedCursor;
 
 #if defined(CTR_PS2)
-/* Dedicated scratchpad sub-pixel & exact-3D-float mirror (isolated from primMem table -> zero collisions!) */
-static u32 s_dlScratchSubpixXY[256];
-static u8 s_dlScratchSubpixValid[256];
-static float s_dlScratchPosF[256][3];
-static u8 s_dlScratchPosFValid[256];
+/* Zero-wait-state PS2 Hardware Scratchpad RAM (0x70000400..0x700015FF, 4.5 KiB) -> frees L1 D-Cache! */
+#define s_dlScratchSubpixXY    ((u32 *)0x70000400u)
+#define s_dlScratchSubpixValid ((u8 *)0x70000800u)
+#define s_dlScratchPosFValid   ((u8 *)0x70000900u)
+#define s_dlScratchPosF        ((float (*)[3])0x70000A00u)
 static u32 s_dlFastPackStart;
 static u32 s_dlFastPackEnd;
 static u32 s_dlFastPackBase;
@@ -90,7 +90,7 @@ static int s_dlFastPackValid;
 
 static inline u32 DLSubpix_Idx(const void *ptr)
 {
-	return (u32)(((uintptr_t)ptr - (uintptr_t)CTR_SCRATCHPAD_PTR(u8, 0)) >> 2) & 0xFFu;
+	return ((u32)(uintptr_t)ptr >> 2) & 0xFFu;
 }
 
 static inline void DLSubpix_StoreSlot(const void *ptr, int slot)
@@ -128,13 +128,10 @@ static inline void DLSubpix_Copy(const void *dst, const void *src)
 	}
 }
 
-static inline void DLSubpix_PublishToPrim(const void *primXY, const void *scratchXY)
+static inline u8 DLSubpix_GetFracByte(const void *scratchXY)
 {
 	u32 s = DLSubpix_Idx(scratchXY);
-	if (s_dlScratchSubpixValid[s])
-	{
-		PS2Subpix_StoreXY(primXY, s_dlScratchSubpixXY[s]);
-	}
+	return s_dlScratchSubpixValid[s] ? PS2Subpix_PackFrac(s_dlScratchSubpixXY[s]) : 0u;
 }
 
 static inline void DrawLevelOvr1P_CacheFastMempack(void)

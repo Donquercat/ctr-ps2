@@ -371,10 +371,26 @@ static int RenderBucket_PrepareDrawContext(struct RenderBucketDrawContext *ctx, 
 	ctx->mf = mf;
 	ctx->anim = anim;
 	ctx->vertData = MODELFRAME_GETVERT(mf);
+	ctx->nextVertData = (nextFrame != 0) ? ((char *)nextFrame + mf->vertexOffset) : NULL;
 	ctx->waterSplitSide = -1;
-	if (nextFrame != 0)
-	{
-		ctx->nextVertData = (char *)nextFrame + mf->vertexOffset;
-	}
+#if defined(CTR_PS2)
+	ctx->bitIndex = 0;
+	ctx->nextBitIndex = 0;
+	ctx->x_alu = 0;
+	ctx->y_alu = 0;
+	ctx->z_alu = 0;
+	ctx->x_next_alu = 0;
+	ctx->y_next_alu = 0;
+	ctx->z_next_alu = 0;
+	ctx->stripLength = 0;
+	ctx->primCommand = 0;
+	ctx->vertexIndex = 0;
+	ctx->splitPlane = 0;
+	ctx->ps2VertCacheData = NULL;
+	ctx->ps2VertCacheSlot = NULL;
+	ctx->ps2VertCacheCount = 0;
+	ctx->ps2VertCacheHit = 0;
+	ctx->ps2VertCacheRecord = 0;
+#endif
 	return 1;
 }

@@ -26,6 +26,19 @@ static struct RenderBucketUncompressResult RenderBucket_UncompressAnimationFrame
 		return result;
 	}
 
+#if defined(CTR_PS2)
+	if (ctx->ps2VertCacheHit && ((u32)ctx->vertexIndex < (u32)ctx->ps2VertCacheCount))
+	{
+		struct RenderBucketPackedVertex packed = ctx->ps2VertCacheData[ctx->vertexIndex];
+		struct RenderBucketPackedVertex *scratchVertex = RenderBucket_PackedVertexScratch(stackIndex);
+		ctx->packedStack[stackIndex] = packed;
+		*scratchVertex = packed;
+		result.packed = packed;
+		result.color = RenderBucket_GetCommandColor(ctx, command);
+		return result;
+	}
+#endif
+
 	if (deltaArray != 0)
 	{
 		u32 temporal = deltaArray[ctx->vertexIndex];
@@ -94,6 +107,19 @@ static struct RenderBucketUncompressResult RenderBucket_UncompressAnimationFrame
 	}
 
 	result.packed = RenderBucket_CacheInterpolatedPackedVertex(ctx, stackIndex, &ctx->stack[stackIndex], &nextVertex);
+#if defined(CTR_PS2)
+	if (ctx->ps2VertCacheRecord)
+	{
+		if ((u32)ctx->vertexIndex < PS2_RB_VERT_CACHE_MAX_VERTS)
+		{
+			ctx->ps2VertCacheData[ctx->vertexIndex] = result.packed;
+		}
+		else
+		{
+			ctx->ps2VertCacheRecord = 0;
+		}
+	}
+#endif
 	result.color = RenderBucket_GetCommandColor(ctx, command);
 	return result;
 }

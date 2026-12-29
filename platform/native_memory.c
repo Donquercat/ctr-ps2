@@ -37,9 +37,9 @@ void Platform_InitScratchpad(void)
 {
 #if defined(CTR_PS2) && !defined(CTR_PS2_SOFT_SCRATCHPAD)
 	// Emotion Engine provides 16 KiB of zero-latency hardware scratchpad at 0x70000000.
-	// CTR only requires 1 KiB (CTR_SCRATCHPAD_SIZE = 0x400).
+	// Clear first 8 KiB (1 KiB PS1 scratchpad + DrawLevel subpixel/float mirrors).
 	gCTRNativeScratchpadBase = (u8 *)0x70000000;
-	memset(gCTRNativeScratchpadBase, 0, CTR_SCRATCHPAD_SIZE);
+	memset(gCTRNativeScratchpadBase, 0, 0x2000u);
 #elif defined(CTR_NATIVE)
 	gCTRNativeScratchpadBase = &s_scratchpadMemory.bytes[0];
 	memset(&s_scratchpadMemory, 0, sizeof(s_scratchpadMemory));

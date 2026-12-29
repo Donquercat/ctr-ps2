@@ -151,12 +151,26 @@ u8 *RenderBucket_DrawInstPrim_DepthFade(void)
 	word = CTR_ReadU32LE(&texture->u0);
 	work0 = CTR_ReadU32LE(&texture->u1);
 	work1 = (s32)CTR_ReadU32LE(&texture->u2);
+#if defined(CTR_PS2)
+	CTR_WriteU32AlignedLE(depthCursor + 8, MFC2(12));
+	CTR_WriteU32AlignedLE(depthCursor + 20, MFC2(13));
+	CTR_WriteU32AlignedLE(depthCursor + 32, MFC2(14));
+#else
 	DEPTH_FADE_STORE_DATA_WORD(depthCursor, 8, 12);
 	DEPTH_FADE_STORE_DATA_WORD(depthCursor, 20, 13);
 	DEPTH_FADE_STORE_DATA_WORD(depthCursor, 32, 14);
+#endif
 	CTR_WriteU32AlignedLE(depthCursor + 12, word);
 	CTR_WriteU32AlignedLE(depthCursor + 24, work0);
 	CTR_WriteU32AlignedLE(depthCursor + 36, (u32)work1);
+#if defined(CTR_PS2)
+	{
+		POLY_GT3 *_gt3 = (POLY_GT3 *)depthCursor;
+		_gt3->p1 = g_ps2GteSubpixValid[0] ? PS2Subpix_PackFrac(g_ps2GteSubpixXY[0]) : 0u;
+		_gt3->p2 = g_ps2GteSubpixValid[1] ? PS2Subpix_PackFrac(g_ps2GteSubpixXY[1]) : 0u;
+		_gt3->pad2 = (u16)((PS2_SUBPIX_MAGIC << 8) | (g_ps2GteSubpixValid[2] ? PS2Subpix_PackFrac(g_ps2GteSubpixXY[2]) : 0u));
+	}
+#endif
 	work1 = 40;
 	// NOTE(aalhendi): Retain the byte count in its work lane for the return-slot advance.
 	CTR_PSX_KEEP_VALUE(work1);

@@ -10,7 +10,10 @@
 // On PS1 this is hardware scratchpad RAM at 0x1f800000. On ctr-native, use the
 // runtime base set by Platform_InitScratchpad; retail absolute addresses are
 // translated back to offsets from the native buffer.
-#if defined(CTR_NATIVE)
+#if defined(CTR_PS2) && !defined(CTR_PS2_SOFT_SCRATCHPAD)
+extern u8 *gCTRNativeScratchpadBase;
+#define CTR_SCRATCHPAD_BASE ((u8 *)0x70000000u)
+#elif defined(CTR_NATIVE)
 extern u8 *gCTRNativeScratchpadBase;
 #define CTR_SCRATCHPAD_BASE (gCTRNativeScratchpadBase)
 #else

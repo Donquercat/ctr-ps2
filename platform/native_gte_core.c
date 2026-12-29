@@ -36,8 +36,8 @@ GTERegisters gteRegs;
 #define CV3(n)        (n < 3 ? gteRegs.CP2C.p[(n << 3) + 7].sd : 0)
 
 #if defined(CTR_PS2)
-/* Native PS2 collision-free 12.4 float sub-pixel precision (eliminates wobble & seam gaps at 640x480) */
-#define PS2_SUBPIX_TABLE_SIZE 131072u
+/* Native PS2 12.4 float sub-pixel precision (small fallback table for untextured polys; GT3/GT4 pack inline!) */
+#define PS2_SUBPIX_TABLE_SIZE 16384u
 u32 g_ps2GteSubpixXY[3] = {0, 0, 0};
 u8 g_ps2GteSubpixValid[3] = {0, 0, 0};
 u8 g_ps2GteMatDirty = 1;

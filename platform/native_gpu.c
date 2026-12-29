@@ -17,22 +17,12 @@ extern u64 g_ps2ProfParseTicks;
 extern u32 g_ps2StatSplits;
 extern int g_dbg_texturelessMode;
 extern void PS2Renderer_DirectFlush(void);
-extern void PS2Renderer_DirectEmitGT4(const DRAWENV *drawEnv, const DISPENV *dispEnv, s32 ofsX16, s32 ofsY16,
-                                      BlendMode blendMode, TexFormat texFmt, s16 page, s16 clut, int semiPass,
-                                      const POLY_GT4 *poly, u32 xy0, u32 xy1, u32 xy2, u32 xy3);
-extern void PS2Renderer_DirectEmitGT3(const DRAWENV *drawEnv, const DISPENV *dispEnv, s32 ofsX16, s32 ofsY16,
-                                      BlendMode blendMode, TexFormat texFmt, s16 page, s16 clut, int semiPass,
-                                      const POLY_GT3 *poly, u32 xy0, u32 xy1, u32 xy2);
-extern void PS2Renderer_DirectEmitFT4(const DRAWENV *drawEnv, const DISPENV *dispEnv, s32 ofsX16, s32 ofsY16,
-                                      BlendMode blendMode, TexFormat texFmt, s16 page, s16 clut, int semiPass,
-                                      const POLY_FT4 *poly, u8 r, u8 g, u8 b, u32 xy0, u32 xy1, u32 xy2, u32 xy3);
-extern void PS2Renderer_DirectEmitFT3(const DRAWENV *drawEnv, const DISPENV *dispEnv, s32 ofsX16, s32 ofsY16,
-                                      BlendMode blendMode, TexFormat texFmt, s16 page, s16 clut, int semiPass,
-                                      const POLY_FT3 *poly, u8 r, u8 g, u8 b, u32 xy0, u32 xy1, u32 xy2);
-extern void PS2Renderer_DirectEmitG3(const DRAWENV *drawEnv, const DISPENV *dispEnv, s32 ofsX16, s32 ofsY16,
-                                     BlendMode blendMode, const POLY_G3 *poly, u32 xy0, u32 xy1, u32 xy2);
-extern void PS2Renderer_DirectEmitG4(const DRAWENV *drawEnv, const DISPENV *dispEnv, s32 ofsX16, s32 ofsY16,
-                                     BlendMode blendMode, const POLY_G4 *poly, u32 xy0, u32 xy1, u32 xy2, u32 xy3);
+extern void PS2Renderer_DirectEmitGT4(const POLY_GT4 *poly, u32 xy0, u32 xy1, u32 xy2, u32 xy3);
+extern void PS2Renderer_DirectEmitGT3(const POLY_GT3 *poly, u32 xy0, u32 xy1, u32 xy2);
+extern void PS2Renderer_DirectEmitFT4(const POLY_FT4 *poly, u32 xy0, u32 xy1, u32 xy2, u32 xy3);
+extern void PS2Renderer_DirectEmitFT3(const POLY_FT3 *poly, u32 xy0, u32 xy1, u32 xy2);
+extern void PS2Renderer_DirectEmitG3(const POLY_G3 *poly, u32 xy0, u32 xy1, u32 xy2);
+extern void PS2Renderer_DirectEmitG4(const POLY_G4 *poly, u32 xy0, u32 xy1, u32 xy2, u32 xy3);
 #endif
 
 #include "platform/native_log.h"
@@ -1443,57 +1433,57 @@ void ParsePrimitivesLinkedList(u32 *p, int singlePrimitive)
 				}
 
 #if defined(CTR_PS2)
-				/* Hot single-pass direct-to-GS fast path for >90% of CTR primitives (POLY_GT4 & POLY_GT3) */
+				/* Hot single-pass direct-to-GS fast path for >95% of CTR primitives (POLY_GT4 & POLY_GT3, opaque + all semi-trans!) */
 				if ((s_gpu.overrideTexture == 0) && activeDrawEnv.dfe && !g_dbg_texturelessMode && !g_cfg_bilinearFiltering)
 				{
 					const u8 pcode = ((const P_TAG *)basePacket)->code;
 					if ((tagLength == 12) && ((pcode & 0xfdu) == 0x3cu))
 					{
 						const POLY_GT4 *poly = (const POLY_GT4 *)basePacket;
-						const u16 tpage = poly->tpage;
-						const bool semiTrans = (pcode & 2u) != 0;
-						const TexFormat texFmt = GetTPageFormat(tpage);
-						const BlendMode blendMode = semiTrans ? GET_TPAGE_BLEND(tpage) : BM_NONE;
-						if (((!semiTrans) || ((blendMode == BM_AVERAGE) && (texFmt != TF_16_BIT))) &&
-						    !NativeGpu_TPageOverlapsActiveDrawPage(tpage))
+						if (!NativeGpu_TPageOverlapsActiveDrawPage(poly->tpage))
 						{
-							activeDrawEnv.tpage = tpage;
-							if (s_gpu.splitIndex > 0)
+							activeDrawEnv.tpage = poly->tpage;
+							if (s_gpu.splitIndex > 0) DrawAllSplits();
+							u32 xy0, xy1, xy2, xy3;
+							if ((poly->pad3 >> 8) == PS2_SUBPIX_MAGIC)
 							{
-								DrawAllSplits();
+								xy0 = PS2Subpix_UnpackFrac(poly->x0, poly->y0, poly->p1);
+								xy1 = PS2Subpix_UnpackFrac(poly->x1, poly->y1, poly->p2);
+								xy2 = PS2Subpix_UnpackFrac(poly->x2, poly->y2, poly->p3);
+								xy3 = PS2Subpix_UnpackFrac(poly->x3, poly->y3, (u8)poly->pad3);
 							}
-							const s32 ofsX16 = (s32)(activeDrawEnv.ofs[0] - activeDispEnv.disp.x) << 4;
-							const s32 ofsY16 = (s32)(activeDrawEnv.ofs[1] - activeDispEnv.disp.y) << 4;
-							PS2Renderer_DirectEmitGT4(&activeDrawEnv, &activeDispEnv, ofsX16, ofsY16,
-							                          blendMode, texFmt, GetTPageBase(tpage), poly->clut,
-							                          semiTrans ? 3 : 0, poly,
-							                          PS2Gpu_GetXY16(&poly->x0), PS2Gpu_GetXY16(&poly->x1),
-							                          PS2Gpu_GetXY16(&poly->x2), PS2Gpu_GetXY16(&poly->x3));
+							else
+							{
+								xy0 = PS2Gpu_GetXY16(&poly->x0);
+								xy1 = PS2Gpu_GetXY16(&poly->x1);
+								xy2 = PS2Gpu_GetXY16(&poly->x2);
+								xy3 = PS2Gpu_GetXY16(&poly->x3);
+							}
+							PS2Renderer_DirectEmitGT4(poly, xy0, xy1, xy2, xy3);
 							goto ps2_next_ot_packet;
 						}
 					}
 					else if ((tagLength == 9) && ((pcode & 0xfdu) == 0x34u))
 					{
 						const POLY_GT3 *poly = (const POLY_GT3 *)basePacket;
-						const u16 tpage = poly->tpage;
-						const bool semiTrans = (pcode & 2u) != 0;
-						const TexFormat texFmt = GetTPageFormat(tpage);
-						const BlendMode blendMode = semiTrans ? GET_TPAGE_BLEND(tpage) : BM_NONE;
-						if (((!semiTrans) || ((blendMode == BM_AVERAGE) && (texFmt != TF_16_BIT))) &&
-						    !NativeGpu_TPageOverlapsActiveDrawPage(tpage))
+						if (!NativeGpu_TPageOverlapsActiveDrawPage(poly->tpage))
 						{
-							activeDrawEnv.tpage = tpage;
-							if (s_gpu.splitIndex > 0)
+							activeDrawEnv.tpage = poly->tpage;
+							if (s_gpu.splitIndex > 0) DrawAllSplits();
+							u32 xy0, xy1, xy2;
+							if ((poly->pad2 >> 8) == PS2_SUBPIX_MAGIC)
 							{
-								DrawAllSplits();
+								xy0 = PS2Subpix_UnpackFrac(poly->x0, poly->y0, poly->p1);
+								xy1 = PS2Subpix_UnpackFrac(poly->x1, poly->y1, poly->p2);
+								xy2 = PS2Subpix_UnpackFrac(poly->x2, poly->y2, (u8)poly->pad2);
 							}
-							const s32 ofsX16 = (s32)(activeDrawEnv.ofs[0] - activeDispEnv.disp.x) << 4;
-							const s32 ofsY16 = (s32)(activeDrawEnv.ofs[1] - activeDispEnv.disp.y) << 4;
-							PS2Renderer_DirectEmitGT3(&activeDrawEnv, &activeDispEnv, ofsX16, ofsY16,
-							                          blendMode, texFmt, GetTPageBase(tpage), poly->clut,
-							                          semiTrans ? 3 : 0, poly,
-							                          PS2Gpu_GetXY16(&poly->x0), PS2Gpu_GetXY16(&poly->x1),
-							                          PS2Gpu_GetXY16(&poly->x2));
+							else
+							{
+								xy0 = PS2Gpu_GetXY16(&poly->x0);
+								xy1 = PS2Gpu_GetXY16(&poly->x1);
+								xy2 = PS2Gpu_GetXY16(&poly->x2);
+							}
+							PS2Renderer_DirectEmitGT3(poly, xy0, xy1, xy2);
 							goto ps2_next_ot_packet;
 						}
 					}
@@ -1680,25 +1670,12 @@ internal int ProcessFlatPoly(P_TAG *polyTag)
 		if (!IsNull(poly))
 		{
 #if defined(CTR_PS2)
-			if ((s_gpu.overrideTexture == 0) && activeDrawEnv.dfe && !g_dbg_texturelessMode && !g_cfg_bilinearFiltering)
+			if ((s_gpu.overrideTexture == 0) && activeDrawEnv.dfe && !g_dbg_texturelessMode && !g_cfg_bilinearFiltering &&
+			    !NativeGpu_TPageOverlapsActiveDrawPage(poly->tpage))
 			{
-				const TexFormat texFmt = GetTPageFormat(poly->tpage);
-				const BlendMode blendMode = semiTrans ? GET_TPAGE_BLEND(poly->tpage) : BM_NONE;
-				if (((!semiTrans) || ((blendMode == BM_AVERAGE) && (texFmt != TF_16_BIT))) &&
-				    !NativeGpu_TPageOverlapsActiveDrawPage(poly->tpage))
-				{
-					if (s_gpu.splitIndex > 0) DrawAllSplits();
-					const s32 ofsX16 = (s32)(activeDrawEnv.ofs[0] - activeDispEnv.disp.x) << 4;
-					const s32 ofsY16 = (s32)(activeDrawEnv.ofs[1] - activeDispEnv.disp.y) << 4;
-					const u8 cr = shadeTexOn ? poly->r0 : 128;
-					const u8 cg = shadeTexOn ? poly->g0 : 128;
-					const u8 cb = shadeTexOn ? poly->b0 : 128;
-					PS2Renderer_DirectEmitFT3(&activeDrawEnv, &activeDispEnv, ofsX16, ofsY16,
-					                          blendMode, texFmt, GetTPageBase(poly->tpage), poly->clut,
-					                          semiTrans ? 3 : 0, poly, cr, cg, cb,
-					                          PS2Gpu_GetXY16(&poly->x0), PS2Gpu_GetXY16(&poly->x1), PS2Gpu_GetXY16(&poly->x2));
-					return 7;
-				}
+				if (s_gpu.splitIndex > 0) DrawAllSplits();
+				PS2Renderer_DirectEmitFT3(poly, PS2Gpu_GetXY16(&poly->x0), PS2Gpu_GetXY16(&poly->x1), PS2Gpu_GetXY16(&poly->x2));
+				return 7;
 			}
 #endif
 			AddSplit(semiTrans, true, NativeGpu_TPageOverlapsActiveDrawPage(poly->tpage));
@@ -1735,26 +1712,13 @@ internal int ProcessFlatPoly(P_TAG *polyTag)
 		activeDrawEnv.tpage = poly->tpage;
 
 #if defined(CTR_PS2)
-		if ((s_gpu.overrideTexture == 0) && activeDrawEnv.dfe && !g_dbg_texturelessMode && !g_cfg_bilinearFiltering)
+		if ((s_gpu.overrideTexture == 0) && activeDrawEnv.dfe && !g_dbg_texturelessMode && !g_cfg_bilinearFiltering &&
+		    !NativeGpu_TPageOverlapsActiveDrawPage(poly->tpage))
 		{
-			const TexFormat texFmt = GetTPageFormat(poly->tpage);
-			const BlendMode blendMode = semiTrans ? GET_TPAGE_BLEND(poly->tpage) : BM_NONE;
-			if (((!semiTrans) || ((blendMode == BM_AVERAGE) && (texFmt != TF_16_BIT))) &&
-			    !NativeGpu_TPageOverlapsActiveDrawPage(poly->tpage))
-			{
-				if (s_gpu.splitIndex > 0) DrawAllSplits();
-				const s32 ofsX16 = (s32)(activeDrawEnv.ofs[0] - activeDispEnv.disp.x) << 4;
-				const s32 ofsY16 = (s32)(activeDrawEnv.ofs[1] - activeDispEnv.disp.y) << 4;
-				const u8 cr = shadeTexOn ? poly->r0 : 128;
-				const u8 cg = shadeTexOn ? poly->g0 : 128;
-				const u8 cb = shadeTexOn ? poly->b0 : 128;
-				PS2Renderer_DirectEmitFT4(&activeDrawEnv, &activeDispEnv, ofsX16, ofsY16,
-				                          blendMode, texFmt, GetTPageBase(poly->tpage), poly->clut,
-				                          semiTrans ? 3 : 0, poly, cr, cg, cb,
-				                          PS2Gpu_GetXY16(&poly->x0), PS2Gpu_GetXY16(&poly->x1),
-				                          PS2Gpu_GetXY16(&poly->x2), PS2Gpu_GetXY16(&poly->x3));
-				return 9;
-			}
+			if (s_gpu.splitIndex > 0) DrawAllSplits();
+			PS2Renderer_DirectEmitFT4(poly, PS2Gpu_GetXY16(&poly->x0), PS2Gpu_GetXY16(&poly->x1),
+			                          PS2Gpu_GetXY16(&poly->x2), PS2Gpu_GetXY16(&poly->x3));
+			return 9;
 		}
 #endif
 		AddSplit(semiTrans, true, NativeGpu_TPageOverlapsActiveDrawPage(poly->tpage));
@@ -1791,11 +1755,7 @@ internal int ProcessGouraudPoly(P_TAG *polyTag)
 		if ((s_gpu.overrideTexture == 0) && activeDrawEnv.dfe)
 		{
 			if (s_gpu.splitIndex > 0) DrawAllSplits();
-			const s32 ofsX16 = (s32)(activeDrawEnv.ofs[0] - activeDispEnv.disp.x) << 4;
-			const s32 ofsY16 = (s32)(activeDrawEnv.ofs[1] - activeDispEnv.disp.y) << 4;
-			const BlendMode blendMode = semiTrans ? GET_TPAGE_BLEND(activeDrawEnv.tpage) : BM_NONE;
-			PS2Renderer_DirectEmitG3(&activeDrawEnv, &activeDispEnv, ofsX16, ofsY16, blendMode, poly,
-			                         PS2Gpu_GetXY16(&poly->x0), PS2Gpu_GetXY16(&poly->x1), PS2Gpu_GetXY16(&poly->x2));
+			PS2Renderer_DirectEmitG3(poly, PS2Gpu_GetXY16(&poly->x0), PS2Gpu_GetXY16(&poly->x1), PS2Gpu_GetXY16(&poly->x2));
 			return 6;
 		}
 #endif
@@ -1834,11 +1794,7 @@ internal int ProcessGouraudPoly(P_TAG *polyTag)
 		if ((s_gpu.overrideTexture == 0) && activeDrawEnv.dfe)
 		{
 			if (s_gpu.splitIndex > 0) DrawAllSplits();
-			const s32 ofsX16 = (s32)(activeDrawEnv.ofs[0] - activeDispEnv.disp.x) << 4;
-			const s32 ofsY16 = (s32)(activeDrawEnv.ofs[1] - activeDispEnv.disp.y) << 4;
-			const BlendMode blendMode = semiTrans ? GET_TPAGE_BLEND(activeDrawEnv.tpage) : BM_NONE;
-			PS2Renderer_DirectEmitG4(&activeDrawEnv, &activeDispEnv, ofsX16, ofsY16, blendMode, poly,
-			                         PS2Gpu_GetXY16(&poly->x0), PS2Gpu_GetXY16(&poly->x1),
+			PS2Renderer_DirectEmitG4(poly, PS2Gpu_GetXY16(&poly->x0), PS2Gpu_GetXY16(&poly->x1),
 			                         PS2Gpu_GetXY16(&poly->x2), PS2Gpu_GetXY16(&poly->x3));
 			return 8;
 		}
