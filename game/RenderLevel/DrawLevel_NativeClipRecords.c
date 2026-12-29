@@ -171,6 +171,33 @@ static u32 DrawLevelOvr1P_StoreClipRecordUvScratch(const struct DrawLevelOvr1PSc
 #if defined(CTR_PS2)
 static u32 s_clipEmitSubpixXY[4];
 static u8 s_clipEmitSubpixValid[4];
+static float s_clipR11, s_clipR12, s_clipR13;
+static float s_clipR21, s_clipR22, s_clipR23;
+static float s_clipR31, s_clipR32, s_clipR33;
+static float s_clipTx, s_clipTy, s_clipTz;
+static float s_clipH16, s_clipOfx16, s_clipOfy16;
+static float s_clipCamPos[8][3];
+
+static inline u32 DrawLevelOvr1P_ProjectClipCamFloat(const float cam[3], s16 outSxy[2])
+{
+	const float cz = cam[2];
+	const float invZ16 = (cz > 0.5f) ? (s_clipH16 / cz) : 31.999755859375f;
+	const float fsx16 = s_clipOfx16 + cam[0] * invZ16;
+	const float fsy16 = s_clipOfy16 + cam[1] * invZ16;
+	s32 sx16, sy16;
+
+	if (fsx16 > 16368.0f) sx16 = 16368;
+	else if (fsx16 < -16384.0f) sx16 = -16384;
+	else sx16 = (s32)(fsx16 + 16384.5f) - 16384;
+
+	if (fsy16 > 16368.0f) sy16 = 16368;
+	else if (fsy16 < -16384.0f) sy16 = -16384;
+	else sy16 = (s32)(fsy16 + 16384.5f) - 16384;
+
+	outSxy[0] = (s16)(sx16 >> 4);
+	outSxy[1] = (s16)(sy16 >> 4);
+	return ((u32)(u16)(s16)sx16) | (((u32)(u16)(s16)sy16) << 16);
+}
 #endif
 
 static void DrawLevelOvr1P_WriteClipRecordGT3(POLY_GT3 *poly, const struct DrawLevelOvr1PScratchVertex *emit, u32 code, u32 uv0, u32 uv1, u32 uv2)
@@ -233,6 +260,26 @@ static void DrawLevelOvr1P_GetClipRecordSourceVector(const struct DrawLevelOvr1P
 static s32 DrawLevelOvr1P_ProjectClipRecordEmitVertices(struct DrawLevelOvr1PScratchVertex *dst, const struct DrawLevelOvr1PScratchVertex *projected,
                                                         const int *indices, int count)
 {
+#if defined(CTR_PS2)
+	const struct DrawLevelOvr1PScratchVertex *workBase = DrawLevelOvr1P_GetClipRecordWorkspace();
+	for (s32 vertexIndex = 0; vertexIndex < count; vertexIndex++)
+	{
+		const int srcSlot = (int)(&projected[indices[vertexIndex]] - workBase) & 7;
+		dst[vertexIndex] = projected[indices[vertexIndex]];
+		s_clipEmitSubpixXY[vertexIndex] = DrawLevelOvr1P_ProjectClipCamFloat(s_clipCamPos[srcSlot], dst[vertexIndex].posScreen);
+		s_clipEmitSubpixValid[vertexIndex] = 1;
+	}
+	{
+		const u32 p0 = s_clipEmitSubpixXY[0];
+		const u32 p1 = s_clipEmitSubpixXY[1];
+		const u32 p2 = s_clipEmitSubpixXY[2];
+		const float x0 = (float)(s16)p0, y0 = (float)(s16)(p0 >> 16);
+		const float x1 = (float)(s16)p1, y1 = (float)(s16)(p1 >> 16);
+		const float x2 = (float)(s16)p2, y2 = (float)(s16)(p2 >> 16);
+		const float cross = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+		return (cross > 0.0f) ? 1 : ((cross < 0.0f) ? -1 : 0);
+	}
+#else
 	SVECTOR source[4];
 	s32 nclip;
 
@@ -244,19 +291,7 @@ static s32 DrawLevelOvr1P_ProjectClipRecordEmitVertices(struct DrawLevelOvr1PScr
 
 	CTR_GteLoadSV3(&source[0], &source[1], &source[2]);
 	gte_rtpt();
-#if defined(CTR_PS2)
-	CTR_GteStoreU32(&dst[0].posScreen[0], MFC2(12));
-	CTR_GteStoreU32(&dst[1].posScreen[0], MFC2(13));
-	CTR_GteStoreU32(&dst[2].posScreen[0], MFC2(14));
-	s_clipEmitSubpixXY[0] = g_ps2GteSubpixXY[0];
-	s_clipEmitSubpixXY[1] = g_ps2GteSubpixXY[1];
-	s_clipEmitSubpixXY[2] = g_ps2GteSubpixXY[2];
-	s_clipEmitSubpixValid[0] = g_ps2GteSubpixValid[0];
-	s_clipEmitSubpixValid[1] = g_ps2GteSubpixValid[1];
-	s_clipEmitSubpixValid[2] = g_ps2GteSubpixValid[2];
-#else
 	CTR_GteStoreSXY3(&dst[0].posScreen[0], &dst[1].posScreen[0], &dst[2].posScreen[0]);
-#endif
 	gte_nclip();
 	gte_stopz(&nclip);
 
@@ -264,20 +299,22 @@ static s32 DrawLevelOvr1P_ProjectClipRecordEmitVertices(struct DrawLevelOvr1PScr
 	{
 		CTR_GteLoadSV0(&source[3]);
 		gte_rtps();
-#if defined(CTR_PS2)
-		CTR_GteStoreU32(&dst[3].posScreen[0], MFC2(14));
-		s_clipEmitSubpixXY[3] = g_ps2GteSubpixXY[2];
-		s_clipEmitSubpixValid[3] = g_ps2GteSubpixValid[2];
-#else
 		CTR_GteStoreSXY(&dst[3].posScreen[0]);
-#endif
 	}
 
 	return nclip;
+#endif
 }
 
 static void DrawLevelOvr1P_ProjectClipRecordEmitVertex(struct DrawLevelOvr1PScratchVertex *dst, const struct DrawLevelOvr1PScratchVertex *projected)
 {
+#if defined(CTR_PS2)
+	const struct DrawLevelOvr1PScratchVertex *workBase = DrawLevelOvr1P_GetClipRecordWorkspace();
+	const int srcSlot = (int)(projected - workBase) & 7;
+	*dst = *projected;
+	s_clipEmitSubpixXY[3] = DrawLevelOvr1P_ProjectClipCamFloat(s_clipCamPos[srcSlot], dst->posScreen);
+	s_clipEmitSubpixValid[3] = 1;
+#else
 	SVECTOR source;
 
 	*dst = *projected;
@@ -285,11 +322,6 @@ static void DrawLevelOvr1P_ProjectClipRecordEmitVertex(struct DrawLevelOvr1PScra
 
 	CTR_GteLoadSV0(&source);
 	gte_rtps();
-#if defined(CTR_PS2)
-	CTR_GteStoreU32(&dst->posScreen[0], MFC2(14));
-	s_clipEmitSubpixXY[3] = g_ps2GteSubpixXY[2];
-	s_clipEmitSubpixValid[3] = g_ps2GteSubpixValid[2];
-#else
 	CTR_GteStoreSXY(&dst->posScreen[0]);
 #endif
 }
@@ -388,12 +420,33 @@ static void DrawLevelOvr1P_PrepareClipRecordDepthScratch(struct DrawLevelOvr1PSc
 
 static void DrawLevelOvr1P_ProjectClipRecordRawVertex(struct DrawLevelOvr1PScratchVertex *projected, const struct DrawLevelOvr1PClipRecordVertex *src)
 {
-	s16 ir[3];
-
 	CTR_COPY_VEC3(projected->pos, src->pos);
 	projected->flags = src->flags;
 	DrawLevelOvr1P_CopyColorWord(projected->color_hi, src->color_hi);
 
+#if defined(CTR_PS2)
+	{
+		const struct DrawLevelOvr1PScratchVertex *workBase = DrawLevelOvr1P_GetClipRecordWorkspace();
+		const int slot = (int)(projected - workBase) & 7;
+		const float fvx = (float)src->pos[0];
+		const float fvy = (float)src->pos[1];
+		const float fvz = (float)src->pos[2];
+		const float cx = s_clipTx + s_clipR11 * fvx + s_clipR12 * fvy + s_clipR13 * fvz;
+		const float cy = s_clipTy + s_clipR21 * fvx + s_clipR22 * fvy + s_clipR23 * fvz;
+		const float cz = s_clipTz + s_clipR31 * fvx + s_clipR32 * fvy + s_clipR33 * fvz;
+		s32 ix = (s32)cx, iy = (s32)cy, iz = (s32)cz;
+		if (ix > 0x7fff) ix = 0x7fff; else if (ix < -0x8000) ix = -0x8000;
+		if (iy > 0x7fff) iy = 0x7fff; else if (iy < -0x8000) iy = -0x8000;
+		if (iz > 0x7fff) iz = 0x7fff; else if (iz < -0x8000) iz = -0x8000;
+		s_clipCamPos[slot][0] = cx;
+		s_clipCamPos[slot][1] = cy;
+		s_clipCamPos[slot][2] = cz;
+		projected->pos[0] = (s16)ix;
+		projected->pos[1] = (s16)iy;
+		projected->pos[2] = (s16)iz;
+	}
+#else
+	s16 ir[3];
 	CTR_GteLoadS16TripletV0(&projected->pos[0]);
 	// NOTE(aalhendi): Retail 0x800aa86c/0x800aa8b0/0x800aa8e8/0x800aaee4
 	// uses LLV0BK for this source-vector transform.
@@ -403,6 +456,7 @@ static void DrawLevelOvr1P_ProjectClipRecordRawVertex(struct DrawLevelOvr1PScrat
 	projected->pos[0] = ir[0];
 	projected->pos[1] = ir[1];
 	projected->pos[2] = ir[2];
+#endif
 }
 
 static void DrawLevelOvr1P_PrepareClipRecordDepthScratchRange(struct DrawLevelOvr1PScratchVertex *projected, int count)
@@ -461,6 +515,22 @@ static void DrawLevelOvr1P_InterpolateClipRecordVertex(struct DrawLevelOvr1PScra
 	{
 		dst->color_hi[colorChannel] = DrawLevelOvr1P_LerpU8_16(inside->color_hi[colorChannel], outside->color_hi[colorChannel], factor);
 	}
+#if defined(CTR_PS2)
+	{
+		const struct DrawLevelOvr1PScratchVertex *workBase = DrawLevelOvr1P_GetClipRecordWorkspace();
+		const int dSlot = (int)(dst - workBase) & 7;
+		const int inSlot = (int)(inside - workBase) & 7;
+		const int outSlot = (int)(outside - workBase) & 7;
+		const float halfThresh = (float)threshold * 0.5f;
+		const float inZ = s_clipCamPos[inSlot][2];
+		const float outZ = s_clipCamPos[outSlot][2];
+		const float fDenom = outZ - inZ;
+		const float ft = (fDenom != 0.0f) ? ((halfThresh - inZ) / fDenom) : 0.0f;
+		s_clipCamPos[dSlot][0] = s_clipCamPos[inSlot][0] + (s_clipCamPos[outSlot][0] - s_clipCamPos[inSlot][0]) * ft;
+		s_clipCamPos[dSlot][1] = s_clipCamPos[inSlot][1] + (s_clipCamPos[outSlot][1] - s_clipCamPos[inSlot][1]) * ft;
+		s_clipCamPos[dSlot][2] = halfThresh;
+	}
+#endif
 }
 
 static u32 DrawLevelOvr1P_GetClipRecordJumpAddress(int count, u32 nearMask)
@@ -767,6 +837,26 @@ static int DrawLevelOvr1P_TerminalPreamble(struct PushBuffer *pb, const u8 *curs
 	CTC2((u32)(s32)pb->rect.w << 15, 24);
 	CTC2((u32)(s32)pb->rect.h << 15, 25);
 	CTC2((u32)pb->distanceToScreen_PREV, 26);
+#if defined(CTR_PS2)
+	{
+		const float inv4096 = 1.0f / 4096.0f;
+		s_clipR11 = (float)pb->matrix_ViewProj.m[0][0] * inv4096;
+		s_clipR12 = (float)pb->matrix_ViewProj.m[0][1] * inv4096;
+		s_clipR13 = (float)pb->matrix_ViewProj.m[0][2] * inv4096;
+		s_clipR21 = (float)pb->matrix_ViewProj.m[1][0] * inv4096;
+		s_clipR22 = (float)pb->matrix_ViewProj.m[1][1] * inv4096;
+		s_clipR23 = (float)pb->matrix_ViewProj.m[1][2] * inv4096;
+		s_clipR31 = (float)pb->matrix_ViewProj.m[2][0] * inv4096;
+		s_clipR32 = (float)pb->matrix_ViewProj.m[2][1] * inv4096;
+		s_clipR33 = (float)pb->matrix_ViewProj.m[2][2] * inv4096;
+		s_clipTx = (float)pb->matrix_ViewProj.t[0];
+		s_clipTy = (float)pb->matrix_ViewProj.t[1];
+		s_clipTz = (float)pb->matrix_ViewProj.t[2];
+		s_clipH16 = (float)(s32)(u16)pb->distanceToScreen_PREV * 16.0f;
+		s_clipOfx16 = (float)((s32)pb->rect.w << 15) * inv4096;
+		s_clipOfy16 = (float)((s32)pb->rect.h << 15) * inv4096;
+	}
+#endif
 
 	// NOTE(aalhendi): Retail 0x800aa7f8 mirrors the clip threshold into the
 	// temporary vertices used by the 0x800aab00 interpolation helper.

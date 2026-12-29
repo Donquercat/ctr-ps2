@@ -162,6 +162,25 @@ u32 g_ps2StatTPageUploads = 0;
 u32 g_ps2StatClutUploads = 0;
 u64 g_ps2ProfTexUpTicks = 0;
 
+/* L1-cache-resident single-pass direct-to-GS REGLIST stream buffer (eliminates GrVertex double-pass!) */
+#define PS2_DIRECT_MAX_TRIS 32
+static u64 s_directBuf[PS2_DIRECT_MAX_TRIS * 9] __attribute__((aligned(64)));
+static u64 *s_directPtr = s_directBuf;
+static int s_directTris = 0;
+static int s_directTextured = -1;
+static BlendMode s_directBlend = BM_NONE;
+static TexFormat s_directFmt = TF_4_BIT;
+static s16 s_directPage = -1;
+static s16 s_directClut = -1;
+static int s_directSemiPass = 0;
+static int s_directSkip = 0;
+static int s_directClipValid = 0;
+static RECT16 s_directClipRect;
+static DISPENV s_directDispEnv;
+static int s_directDfe = -1;
+
+void PS2Renderer_DirectFlush(void);
+
 internal inline void PS2Renderer_FlushQueue(void)
 {
 	if (s_gs != NULL)
@@ -256,7 +275,12 @@ internal void PS2Renderer_MarkVRAMDirty(int x, int y, int w, int h)
 	}
 
 	s_vramGenCounter++;
+	if (s_directTris > 0)
+	{
+		PS2Renderer_DirectFlush();
+	}
 	s_lastDrawPage = -1;
+	s_directPage = -1;
 
 	/* Mark overlapping CLUT zones (4 horizontal bands of 256 halfwords each) */
 	int z0 = x >> 8;
@@ -983,6 +1007,11 @@ void NativeRenderer_BeginScene(void)
 	s_lastBoundClutAddr = 0xffffffffu;
 	s_texBaseSetupDone = 0;
 	s_lastDrawPage = -1;
+	s_directTris = 0;
+	s_directPtr = s_directBuf;
+	s_directTextured = -1;
+	s_directPage = -1;
+	s_directClipValid = 0;
 	PS2Renderer_SetScissor(0, PS2_SCREEN_WIDTH - 1, 0, PS2_SCREEN_HEIGHT - 1);
 }
 
@@ -999,6 +1028,7 @@ void NativeRenderer_EndScene(void)
 
 void NativeRenderer_EndGpuFrame(void)
 {
+	PS2Renderer_DirectFlush();
 	PS2Renderer_FlushQueue();
 }
 
@@ -1044,6 +1074,9 @@ void NativeRenderer_PresentVRAMRect(int displayX, int displayY, int displayW, in
 	{
 		return;
 	}
+	PS2Renderer_DirectFlush();
+	s_directTextured = -1;
+	s_directClipValid = 0;
 
 	int copyW = (displayW > 512) ? 512 : displayW;
 	int copyH = (displayH > 256) ? 256 : displayH;
@@ -1146,8 +1179,10 @@ void NativeRenderer_Clear(int x, int y, int w, int h, u8 r, u8 g, u8 b)
 		return;
 	}
 
+	PS2Renderer_DirectFlush();
 	PS2Renderer_ApplyAlphaAndTest(0, 0);
 	s_lastPrimReg = ~0ULL;
+	s_directTextured = -1;
 	gsKit_prim_sprite(s_gs, x0, y0, x1, y1, 0, GS_SETREG_RGBAQ(r, g, b, 0x80, 0x00));
 }
 
@@ -1505,6 +1540,12 @@ void NativeRenderer_UpdateVertexBuffer(const GrVertex *vertices, int count)
 
 void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 {
+	if (s_directTris > 0)
+	{
+		PS2Renderer_DirectFlush();
+	}
+	s_directTextured = -1;
+	s_directClipValid = 0;
 	if ((s_gs == NULL) || (s_vertexPtr == NULL) || (triangles <= 0) || s_offscreen)
 	{
 		return;
@@ -1553,8 +1594,8 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 			const GrVertex *v = &s_vertexPtr[startVertex + t * 3];
 			for (int i = 0; i < numVerts; i++, v++)
 			{
-				int ix = (((s32)v->x * sxFix) >> 14) + offX;
-				int iy = (((s32)v->y * syFix) >> 14) + offY;
+				int ix = (((s32)v->x * sxFix + 8192) >> 14) + offX;
+				int iy = (((s32)v->y * syFix + 8192) >> 14) + offY;
 				*p_data++ = GS_SETREG_RGBAQ(v->r, v->g, v->b, 0x80, 0x00);
 				*p_data++ = GS_SETREG_XYZ2(ix, iy, 0);
 			}
@@ -1651,12 +1692,12 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 			{
 				for (int tri = 0; tri < batch; tri++, v += 3)
 				{
-					const int ix0 = (((s32)v[0].x * sxFix) >> 14) + offX;
-					const int iy0 = (((s32)v[0].y * syFix) >> 14) + offY;
-					const int ix1 = (((s32)v[1].x * sxFix) >> 14) + offX;
-					const int iy1 = (((s32)v[1].y * syFix) >> 14) + offY;
-					const int ix2 = (((s32)v[2].x * sxFix) >> 14) + offX;
-					const int iy2 = (((s32)v[2].y * syFix) >> 14) + offY;
+					const int ix0 = (((s32)v[0].x * sxFix + 8192) >> 14) + offX;
+					const int iy0 = (((s32)v[0].y * syFix + 8192) >> 14) + offY;
+					const int ix1 = (((s32)v[1].x * sxFix + 8192) >> 14) + offX;
+					const int iy1 = (((s32)v[1].y * syFix + 8192) >> 14) + offY;
+					const int ix2 = (((s32)v[2].x * sxFix + 8192) >> 14) + offX;
+					const int iy2 = (((s32)v[2].y * syFix + 8192) >> 14) + offY;
 
 					p_data[0] = GS_SETREG_RGBAQ(v[0].r, v[0].g, v[0].b, 0x80, 0x00);
 					p_data[1] = GS_SETREG_UV((int)v[0].u << 4, (int)v[0].v << 4);
@@ -1676,8 +1717,8 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 			{
 				for (int i = 0; i < numVerts; i++, v++)
 				{
-					int ix = (((s32)v->x * sxFix) >> 14) + offX;
-					int iy = (((s32)v->y * syFix) >> 14) + offY;
+					int ix = (((s32)v->x * sxFix + 8192) >> 14) + offX;
+					int iy = (((s32)v->y * syFix + 8192) >> 14) + offY;
 					int iu = ((int)v->u << 4) + ((int)v->tcx << 3);
 					int iv = ((int)v->v << 4) + ((int)v->tcy << 3);
 					if (iu < 0) iu = 0;
@@ -1696,6 +1737,387 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 
 		t += batch;
 	}
+}
+
+void PS2Renderer_DirectFlush(void)
+{
+	const int tris = s_directTris;
+	if ((tris <= 0) || (s_gs == NULL))
+	{
+		s_directTris = 0;
+		s_directPtr = s_directBuf;
+		return;
+	}
+
+	g_ps2StatTris += (u32)tris;
+	const int numVerts = tris * 3;
+
+	if (s_directTextured)
+	{
+		const int totalU64 = numVerts * 3;
+		const int dataQwords = (totalU64 + 1) >> 1;
+		u64 *p_data = (u64 *)gsKit_heap_alloc(s_gs, dataQwords, dataQwords * 16, GIF_AD);
+		if (p_data != NULL)
+		{
+			*p_data++ = GIF_TAG((u64)numVerts, 1, 0, 0, GSKIT_GIF_FLG_REGLIST, 3);
+			*p_data++ = ((u64)GS_RGBAQ << 0) | ((u64)GS_UV << 4) | ((u64)GS_XYZ2 << 8);
+			memcpy(p_data, s_directBuf, (size_t)totalU64 * sizeof(u64));
+			if (totalU64 & 1)
+			{
+				p_data[totalU64] = 0;
+			}
+		}
+	}
+	else
+	{
+		const int dataQwords = numVerts;
+		u64 *p_data = (u64 *)gsKit_heap_alloc(s_gs, dataQwords, dataQwords * 16, GIF_AD);
+		if (p_data != NULL)
+		{
+			*p_data++ = GIF_TAG((u64)numVerts, 1, 0, 0, GSKIT_GIF_FLG_REGLIST, 2);
+			*p_data++ = ((u64)GS_RGBAQ << 0) | ((u64)GS_XYZ2 << 4);
+			memcpy(p_data, s_directBuf, (size_t)(numVerts * 2) * sizeof(u64));
+		}
+	}
+
+	s_directTris = 0;
+	s_directPtr = s_directBuf;
+}
+
+internal inline int PS2Renderer_DirectEnsureClip(const DRAWENV *drawEnv, const DISPENV *dispEnv)
+{
+	if (!drawEnv->dfe || (drawEnv->clip.w <= 0) || (drawEnv->clip.h <= 0))
+	{
+		return 0;
+	}
+	if (!s_directClipValid ||
+	    (s_directDfe != drawEnv->dfe) ||
+	    (s_directClipRect.x != drawEnv->clip.x) || (s_directClipRect.y != drawEnv->clip.y) ||
+	    (s_directClipRect.w != drawEnv->clip.w) || (s_directClipRect.h != drawEnv->clip.h) ||
+	    (s_directDispEnv.disp.x != dispEnv->disp.x) || (s_directDispEnv.disp.y != dispEnv->disp.y) ||
+	    (s_directDispEnv.disp.w != dispEnv->disp.w) || (s_directDispEnv.disp.h != dispEnv->disp.h))
+	{
+		if (s_directTris > 0)
+		{
+			PS2Renderer_DirectFlush();
+		}
+		NativeRenderer_SetupClipMode(&drawEnv->clip, dispEnv, 1);
+		NativeRenderer_SetOffscreenState(&drawEnv->clip, 0);
+		NativeRenderer_SetProjection(&drawEnv->clip, dispEnv, 0);
+		s_directClipRect = drawEnv->clip;
+		s_directDispEnv = *dispEnv;
+		s_directDfe = drawEnv->dfe;
+		s_directClipValid = 1;
+	}
+	return 1;
+}
+
+internal inline int PS2Renderer_DirectPrepareTextured(const DRAWENV *drawEnv, const DISPENV *dispEnv,
+                                                      BlendMode blendMode, TexFormat texFmt, s16 page, s16 clut, int semiPass, int needTris)
+{
+	if ((s_gs == NULL) || !PS2Renderer_DirectEnsureClip(drawEnv, dispEnv))
+	{
+		return 0;
+	}
+	const int is16Bit = (texFmt == TF_16_BIT);
+	const int stateMatch = (s_directTextured == 1) && (s_directBlend == blendMode) && (s_directSemiPass == semiPass) &&
+	                       (s_directFmt == texFmt) && (s_directPage == page) && (is16Bit || (s_directClut == clut));
+	if (stateMatch)
+	{
+		if (s_directSkip)
+		{
+			return 0;
+		}
+		if (s_directTris + needTris > PS2_DIRECT_MAX_TRIS)
+		{
+			PS2Renderer_DirectFlush();
+		}
+		return 1;
+	}
+
+	if (s_directTris > 0)
+	{
+		PS2Renderer_DirectFlush();
+	}
+
+	s_blendMode = blendMode;
+	s_semiTransPass = semiPass;
+	PS2Renderer_ApplyAlphaAndTest(blendMode != BM_NONE, 1);
+	PS2Renderer_SetPrimReg(1, blendMode != BM_NONE);
+
+	const u32 psm = (texFmt == TF_4_BIT) ? GS_PSM_T4 : ((texFmt == TF_8_BIT) ? GS_PSM_T8 : GS_PSM_CT16);
+	const u32 tbw = (texFmt == TF_8_BIT) ? 2u : 4u;
+	const int tw = (texFmt == TF_8_BIT) ? 7 : 8;
+	const int th = 8;
+	u32 clutAddr = 0;
+
+	s_directSkip = 0;
+	if (!is16Bit)
+	{
+		PS2ClutSlot *clSlot = PS2Renderer_GetOrUploadClut(clut, texFmt, semiPass);
+		clutAddr = clSlot->vramAddr;
+	}
+	PS2TPageSlot *tpSlot = PS2Renderer_GetOrUploadTPage(page, texFmt);
+	if (tpSlot == NULL)
+	{
+		s_directSkip = 1;
+		s_directTextured = 1;
+		s_directBlend = blendMode;
+		s_directSemiPass = semiPass;
+		s_directFmt = texFmt;
+		s_directPage = page;
+		s_directClut = clut;
+		return 0;
+	}
+	PS2Renderer_BindPS1TextureFast(tpSlot->vramAddr, tbw, psm, tw, th, clutAddr);
+	s_directTextured = 1;
+	s_directBlend = blendMode;
+	s_directSemiPass = semiPass;
+	s_directFmt = texFmt;
+	s_directPage = page;
+	s_directClut = clut;
+	s_lastDrawPage = page;
+	s_lastDrawClut = clut;
+	s_lastDrawFmt = (int)texFmt;
+	s_lastDrawSemiPass = semiPass;
+	s_lastDrawSkip = 0;
+	return 1;
+}
+
+internal inline int PS2Renderer_DirectPrepareUntextured(const DRAWENV *drawEnv, const DISPENV *dispEnv, BlendMode blendMode, int needTris)
+{
+	if ((s_gs == NULL) || !PS2Renderer_DirectEnsureClip(drawEnv, dispEnv))
+	{
+		return 0;
+	}
+	if ((s_directTextured == 0) && (s_directBlend == blendMode))
+	{
+		if (s_directTris + needTris > PS2_DIRECT_MAX_TRIS)
+		{
+			PS2Renderer_DirectFlush();
+		}
+		return 1;
+	}
+	if (s_directTris > 0)
+	{
+		PS2Renderer_DirectFlush();
+	}
+	s_blendMode = blendMode;
+	s_semiTransPass = 0;
+	PS2Renderer_ApplyAlphaAndTest(blendMode != BM_NONE, 0);
+	PS2Renderer_SetPrimReg(0, blendMode != BM_NONE);
+	s_directTextured = 0;
+	s_directBlend = blendMode;
+	s_directSemiPass = 0;
+	s_directSkip = 0;
+	return 1;
+}
+
+void PS2Renderer_DirectEmitGT4(const DRAWENV *drawEnv, const DISPENV *dispEnv, s32 ofsX16, s32 ofsY16,
+                               BlendMode blendMode, TexFormat texFmt, s16 page, s16 clut, int semiPass,
+                               const POLY_GT4 *poly, u32 xy0, u32 xy1, u32 xy2, u32 xy3)
+{
+	if (!PS2Renderer_DirectPrepareTextured(drawEnv, dispEnv, blendMode, texFmt, page, clut, semiPass, 2))
+	{
+		return;
+	}
+	const int offX = s_gs->OffsetX;
+	const int offY = s_gs->OffsetY;
+	const s32 sxFix = s_scaleXFix;
+	const s32 syFix = s_scaleYFix;
+
+	const u64 c0 = GS_SETREG_RGBAQ(poly->r0, poly->g0, poly->b0, 0x80, 0x00);
+	const u64 u0 = GS_SETREG_UV((int)poly->u0 << 4, (int)poly->v0 << 4);
+	const u64 p0 = GS_SETREG_XYZ2(((((s32)(s16)xy0 + ofsX16) * sxFix + 8192) >> 14) + offX,
+	                              ((((s32)(s16)(xy0 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+
+	const u64 c1 = GS_SETREG_RGBAQ(poly->r1, poly->g1, poly->b1, 0x80, 0x00);
+	const u64 u1 = GS_SETREG_UV((int)poly->u1 << 4, (int)poly->v1 << 4);
+	const u64 p1 = GS_SETREG_XYZ2(((((s32)(s16)xy1 + ofsX16) * sxFix + 8192) >> 14) + offX,
+	                              ((((s32)(s16)(xy1 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+
+	const u64 c2 = GS_SETREG_RGBAQ(poly->r2, poly->g2, poly->b2, 0x80, 0x00);
+	const u64 u2 = GS_SETREG_UV((int)poly->u2 << 4, (int)poly->v2 << 4);
+	const u64 p2 = GS_SETREG_XYZ2(((((s32)(s16)xy2 + ofsX16) * sxFix + 8192) >> 14) + offX,
+	                              ((((s32)(s16)(xy2 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+
+	const u64 c3 = GS_SETREG_RGBAQ(poly->r3, poly->g3, poly->b3, 0x80, 0x00);
+	const u64 u3 = GS_SETREG_UV((int)poly->u3 << 4, (int)poly->v3 << 4);
+	const u64 p3 = GS_SETREG_XYZ2(((((s32)(s16)xy3 + ofsX16) * sxFix + 8192) >> 14) + offX,
+	                              ((((s32)(s16)(xy3 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+
+	u64 *dst = s_directPtr;
+	dst[0] = c0; dst[1] = u0; dst[2] = p0;
+	dst[3] = c1; dst[4] = u1; dst[5] = p1;
+	dst[6] = c2; dst[7] = u2; dst[8] = p2;
+	dst[9] = c1; dst[10] = u1; dst[11] = p1;
+	dst[12] = c2; dst[13] = u2; dst[14] = p2;
+	dst[15] = c3; dst[16] = u3; dst[17] = p3;
+	s_directPtr = dst + 18;
+	s_directTris += 2;
+}
+
+void PS2Renderer_DirectEmitGT3(const DRAWENV *drawEnv, const DISPENV *dispEnv, s32 ofsX16, s32 ofsY16,
+                               BlendMode blendMode, TexFormat texFmt, s16 page, s16 clut, int semiPass,
+                               const POLY_GT3 *poly, u32 xy0, u32 xy1, u32 xy2)
+{
+	if (!PS2Renderer_DirectPrepareTextured(drawEnv, dispEnv, blendMode, texFmt, page, clut, semiPass, 1))
+	{
+		return;
+	}
+	const int offX = s_gs->OffsetX;
+	const int offY = s_gs->OffsetY;
+	const s32 sxFix = s_scaleXFix;
+	const s32 syFix = s_scaleYFix;
+
+	u64 *dst = s_directPtr;
+	dst[0] = GS_SETREG_RGBAQ(poly->r0, poly->g0, poly->b0, 0x80, 0x00);
+	dst[1] = GS_SETREG_UV((int)poly->u0 << 4, (int)poly->v0 << 4);
+	dst[2] = GS_SETREG_XYZ2(((((s32)(s16)xy0 + ofsX16) * sxFix + 8192) >> 14) + offX,
+	                        ((((s32)(s16)(xy0 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+
+	dst[3] = GS_SETREG_RGBAQ(poly->r1, poly->g1, poly->b1, 0x80, 0x00);
+	dst[4] = GS_SETREG_UV((int)poly->u1 << 4, (int)poly->v1 << 4);
+	dst[5] = GS_SETREG_XYZ2(((((s32)(s16)xy1 + ofsX16) * sxFix + 8192) >> 14) + offX,
+	                        ((((s32)(s16)(xy1 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+
+	dst[6] = GS_SETREG_RGBAQ(poly->r2, poly->g2, poly->b2, 0x80, 0x00);
+	dst[7] = GS_SETREG_UV((int)poly->u2 << 4, (int)poly->v2 << 4);
+	dst[8] = GS_SETREG_XYZ2(((((s32)(s16)xy2 + ofsX16) * sxFix + 8192) >> 14) + offX,
+	                        ((((s32)(s16)(xy2 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	s_directPtr = dst + 9;
+	s_directTris += 1;
+}
+
+void PS2Renderer_DirectEmitFT4(const DRAWENV *drawEnv, const DISPENV *dispEnv, s32 ofsX16, s32 ofsY16,
+                               BlendMode blendMode, TexFormat texFmt, s16 page, s16 clut, int semiPass,
+                               const POLY_FT4 *poly, u8 r, u8 g, u8 b, u32 xy0, u32 xy1, u32 xy2, u32 xy3)
+{
+	if (!PS2Renderer_DirectPrepareTextured(drawEnv, dispEnv, blendMode, texFmt, page, clut, semiPass, 2))
+	{
+		return;
+	}
+	const int offX = s_gs->OffsetX;
+	const int offY = s_gs->OffsetY;
+	const s32 sxFix = s_scaleXFix;
+	const s32 syFix = s_scaleYFix;
+	const u64 col = GS_SETREG_RGBAQ(r, g, b, 0x80, 0x00);
+
+	const u64 u0 = GS_SETREG_UV((int)poly->u0 << 4, (int)poly->v0 << 4);
+	const u64 p0 = GS_SETREG_XYZ2(((((s32)(s16)xy0 + ofsX16) * sxFix + 8192) >> 14) + offX,
+	                              ((((s32)(s16)(xy0 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	const u64 u1 = GS_SETREG_UV((int)poly->u1 << 4, (int)poly->v1 << 4);
+	const u64 p1 = GS_SETREG_XYZ2(((((s32)(s16)xy1 + ofsX16) * sxFix + 8192) >> 14) + offX,
+	                              ((((s32)(s16)(xy1 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	const u64 u2 = GS_SETREG_UV((int)poly->u2 << 4, (int)poly->v2 << 4);
+	const u64 p2 = GS_SETREG_XYZ2(((((s32)(s16)xy2 + ofsX16) * sxFix + 8192) >> 14) + offX,
+	                              ((((s32)(s16)(xy2 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	const u64 u3 = GS_SETREG_UV((int)poly->u3 << 4, (int)poly->v3 << 4);
+	const u64 p3 = GS_SETREG_XYZ2(((((s32)(s16)xy3 + ofsX16) * sxFix + 8192) >> 14) + offX,
+	                              ((((s32)(s16)(xy3 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+
+	u64 *dst = s_directPtr;
+	dst[0] = col; dst[1] = u0; dst[2] = p0;
+	dst[3] = col; dst[4] = u1; dst[5] = p1;
+	dst[6] = col; dst[7] = u2; dst[8] = p2;
+	dst[9] = col; dst[10] = u1; dst[11] = p1;
+	dst[12] = col; dst[13] = u2; dst[14] = p2;
+	dst[15] = col; dst[16] = u3; dst[17] = p3;
+	s_directPtr = dst + 18;
+	s_directTris += 2;
+}
+
+void PS2Renderer_DirectEmitFT3(const DRAWENV *drawEnv, const DISPENV *dispEnv, s32 ofsX16, s32 ofsY16,
+                               BlendMode blendMode, TexFormat texFmt, s16 page, s16 clut, int semiPass,
+                               const POLY_FT3 *poly, u8 r, u8 g, u8 b, u32 xy0, u32 xy1, u32 xy2)
+{
+	if (!PS2Renderer_DirectPrepareTextured(drawEnv, dispEnv, blendMode, texFmt, page, clut, semiPass, 1))
+	{
+		return;
+	}
+	const int offX = s_gs->OffsetX;
+	const int offY = s_gs->OffsetY;
+	const s32 sxFix = s_scaleXFix;
+	const s32 syFix = s_scaleYFix;
+	const u64 col = GS_SETREG_RGBAQ(r, g, b, 0x80, 0x00);
+
+	u64 *dst = s_directPtr;
+	dst[0] = col;
+	dst[1] = GS_SETREG_UV((int)poly->u0 << 4, (int)poly->v0 << 4);
+	dst[2] = GS_SETREG_XYZ2(((((s32)(s16)xy0 + ofsX16) * sxFix + 8192) >> 14) + offX,
+	                        ((((s32)(s16)(xy0 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	dst[3] = col;
+	dst[4] = GS_SETREG_UV((int)poly->u1 << 4, (int)poly->v1 << 4);
+	dst[5] = GS_SETREG_XYZ2(((((s32)(s16)xy1 + ofsX16) * sxFix + 8192) >> 14) + offX,
+	                        ((((s32)(s16)(xy1 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	dst[6] = col;
+	dst[7] = GS_SETREG_UV((int)poly->u2 << 4, (int)poly->v2 << 4);
+	dst[8] = GS_SETREG_XYZ2(((((s32)(s16)xy2 + ofsX16) * sxFix + 8192) >> 14) + offX,
+	                        ((((s32)(s16)(xy2 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	s_directPtr = dst + 9;
+	s_directTris += 1;
+}
+
+void PS2Renderer_DirectEmitG3(const DRAWENV *drawEnv, const DISPENV *dispEnv, s32 ofsX16, s32 ofsY16,
+                              BlendMode blendMode, const POLY_G3 *poly, u32 xy0, u32 xy1, u32 xy2)
+{
+	if (!PS2Renderer_DirectPrepareUntextured(drawEnv, dispEnv, blendMode, 1))
+	{
+		return;
+	}
+	const int offX = s_gs->OffsetX;
+	const int offY = s_gs->OffsetY;
+	const s32 sxFix = s_scaleXFix;
+	const s32 syFix = s_scaleYFix;
+
+	u64 *dst = s_directPtr;
+	dst[0] = GS_SETREG_RGBAQ(poly->r0, poly->g0, poly->b0, 0x80, 0x00);
+	dst[1] = GS_SETREG_XYZ2(((((s32)(s16)xy0 + ofsX16) * sxFix + 8192) >> 14) + offX,
+	                        ((((s32)(s16)(xy0 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	dst[2] = GS_SETREG_RGBAQ(poly->r1, poly->g1, poly->b1, 0x80, 0x00);
+	dst[3] = GS_SETREG_XYZ2(((((s32)(s16)xy1 + ofsX16) * sxFix + 8192) >> 14) + offX,
+	                        ((((s32)(s16)(xy1 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	dst[4] = GS_SETREG_RGBAQ(poly->r2, poly->g2, poly->b2, 0x80, 0x00);
+	dst[5] = GS_SETREG_XYZ2(((((s32)(s16)xy2 + ofsX16) * sxFix + 8192) >> 14) + offX,
+	                        ((((s32)(s16)(xy2 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	s_directPtr = dst + 6;
+	s_directTris += 1;
+}
+
+void PS2Renderer_DirectEmitG4(const DRAWENV *drawEnv, const DISPENV *dispEnv, s32 ofsX16, s32 ofsY16,
+                              BlendMode blendMode, const POLY_G4 *poly, u32 xy0, u32 xy1, u32 xy2, u32 xy3)
+{
+	if (!PS2Renderer_DirectPrepareUntextured(drawEnv, dispEnv, blendMode, 2))
+	{
+		return;
+	}
+	const int offX = s_gs->OffsetX;
+	const int offY = s_gs->OffsetY;
+	const s32 sxFix = s_scaleXFix;
+	const s32 syFix = s_scaleYFix;
+
+	const u64 c0 = GS_SETREG_RGBAQ(poly->r0, poly->g0, poly->b0, 0x80, 0x00);
+	const u64 p0 = GS_SETREG_XYZ2(((((s32)(s16)xy0 + ofsX16) * sxFix + 8192) >> 14) + offX,
+	                              ((((s32)(s16)(xy0 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	const u64 c1 = GS_SETREG_RGBAQ(poly->r1, poly->g1, poly->b1, 0x80, 0x00);
+	const u64 p1 = GS_SETREG_XYZ2(((((s32)(s16)xy1 + ofsX16) * sxFix + 8192) >> 14) + offX,
+	                              ((((s32)(s16)(xy1 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	const u64 c2 = GS_SETREG_RGBAQ(poly->r2, poly->g2, poly->b2, 0x80, 0x00);
+	const u64 p2 = GS_SETREG_XYZ2(((((s32)(s16)xy2 + ofsX16) * sxFix + 8192) >> 14) + offX,
+	                              ((((s32)(s16)(xy2 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	const u64 c3 = GS_SETREG_RGBAQ(poly->r3, poly->g3, poly->b3, 0x80, 0x00);
+	const u64 p3 = GS_SETREG_XYZ2(((((s32)(s16)xy3 + ofsX16) * sxFix + 8192) >> 14) + offX,
+	                              ((((s32)(s16)(xy3 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+
+	u64 *dst = s_directPtr;
+	dst[0] = c0; dst[1] = p0;
+	dst[2] = c1; dst[3] = p1;
+	dst[4] = c2; dst[5] = p2;
+	dst[6] = c1; dst[7] = p1;
+	dst[8] = c2; dst[9] = p2;
+	dst[10] = c3; dst[11] = p3;
+	s_directPtr = dst + 12;
+	s_directTris += 2;
 }
 
 void NativeRenderer_PushDebugLabel(const char *label)

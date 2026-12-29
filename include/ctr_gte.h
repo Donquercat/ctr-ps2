@@ -119,6 +119,9 @@ extern u32 g_ps2SubpixXY[PS2_SUBPIX_TABLE_SIZE];
 extern u32 g_ps2SubpixTag[PS2_SUBPIX_TABLE_SIZE];
 extern u32 g_ps2SubpixFrameGen;
 extern void GTE_FastRTPS_Midpoint_PS2(const s16 *posA, const s16 *posB, s16 *dstPosOut);
+extern u32 GTE_ProjectPointFast_PS2(float fvx, float fvy, float fvz, s16 *outSxy, u32 *outSubpix, u32 *outDepth);
+extern u32 GTE_ProjectTripleFast_PS2(const s16 *p0, const s16 *p1, const s16 *p2, s16 *sxy0, s16 *sxy1, s16 *sxy2, u32 *sub0, u32 *sub1, u32 *sub2,
+                                     u32 *d0, u32 *d1, u32 *d2);
 
 static inline u32 PS2Subpix_MakeTag(const void *ptr)
 {

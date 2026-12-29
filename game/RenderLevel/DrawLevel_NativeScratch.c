@@ -78,9 +78,11 @@ static u32 sDrawLevelOvr1P_MosaicReloadSpanOverride;
 static int sDrawLevelOvr1P_ListHandlersSeedRenderedCursor;
 
 #if defined(CTR_PS2)
-/* Dedicated scratchpad sub-pixel mirror (isolated from primMem table -> zero collisions!) */
+/* Dedicated scratchpad sub-pixel & exact-3D-float mirror (isolated from primMem table -> zero collisions!) */
 static u32 s_dlScratchSubpixXY[256];
 static u8 s_dlScratchSubpixValid[256];
+static float s_dlScratchPosF[256][3];
+static u8 s_dlScratchPosFValid[256];
 static u32 s_dlFastPackStart;
 static u32 s_dlFastPackEnd;
 static u32 s_dlFastPackBase;
@@ -96,6 +98,15 @@ static inline void DLSubpix_StoreSlot(const void *ptr, int slot)
 	u32 idx = DLSubpix_Idx(ptr);
 	s_dlScratchSubpixXY[idx] = g_ps2GteSubpixXY[slot];
 	s_dlScratchSubpixValid[idx] = g_ps2GteSubpixValid[slot];
+	s_dlScratchPosFValid[idx] = 0;
+}
+
+static inline void DLSubpix_StoreDirect(const void *ptr, u32 subpixXY)
+{
+	u32 idx = DLSubpix_Idx(ptr);
+	s_dlScratchSubpixXY[idx] = subpixXY;
+	s_dlScratchSubpixValid[idx] = 1;
+	s_dlScratchPosFValid[idx] = 0;
 }
 
 static inline void DLSubpix_Copy(const void *dst, const void *src)
@@ -104,6 +115,17 @@ static inline void DLSubpix_Copy(const void *dst, const void *src)
 	u32 s = DLSubpix_Idx(src);
 	s_dlScratchSubpixXY[d] = s_dlScratchSubpixXY[s];
 	s_dlScratchSubpixValid[d] = s_dlScratchSubpixValid[s];
+	if (s_dlScratchPosFValid[s])
+	{
+		s_dlScratchPosF[d][0] = s_dlScratchPosF[s][0];
+		s_dlScratchPosF[d][1] = s_dlScratchPosF[s][1];
+		s_dlScratchPosF[d][2] = s_dlScratchPosF[s][2];
+		s_dlScratchPosFValid[d] = 1;
+	}
+	else
+	{
+		s_dlScratchPosFValid[d] = 0;
+	}
 }
 
 static inline void DLSubpix_PublishToPrim(const void *primXY, const void *scratchXY)
@@ -596,12 +618,19 @@ static struct TextureLayout *DrawLevelOvr1P_ResolveTexturePointerChecked(u32 tex
 	return DrawLevelOvr1P_IsPlausibleTextureLayout(texture) ? texture : NULL;
 }
 
-static s8 DrawLevelOvr1P_ReadRetailQuadBlockByte(const struct QuadBlock *block, u32 byteOffset)
+static inline s8 DrawLevelOvr1P_ReadRetailQuadBlockByte(const struct QuadBlock *block, u32 byteOffset)
 {
 	if (byteOffset >= 0x1c && byteOffset < 0x2c)
 	{
 		u32 pointerWordOffset = byteOffset & ~3u;
 		u32 hostWord = CTR_ReadU32LE((const u8 *)block + pointerWordOffset);
+#if defined(CTR_PS2)
+		if (s_dlFastPackValid && (hostWord >= s_dlFastPackStart) && (hostWord < s_dlFastPackEnd) && (hostWord >= s_dlFastPackBase))
+		{
+			u32 psxWord = 0x80000000u + (hostWord - s_dlFastPackBase);
+			return (s8)((psxWord >> ((byteOffset & 3u) * 8)) & 0xff);
+		}
+#endif
 		u32 psxWord;
 
 		// NOTE(aalhendi): Retail reads raw post-ptrmap PSX pointer bytes here;
@@ -1040,19 +1069,22 @@ static void DrawLevelOvr1P_ProjectVertexTripleFullDepth(struct LevVertex *vertic
 	DrawLevelOvr1P_CopySourceVertex(&projected[index1], vertex1);
 	DrawLevelOvr1P_CopySourceVertex(&projected[index2], vertex2);
 
+#if defined(CTR_PS2)
+	{
+		u32 sub0, sub1, sub2;
+		GTE_ProjectTripleFast_PS2(&vertex0->pos.x, &vertex1->pos.x, &vertex2->pos.x,
+		                          &projected[index0].posScreen[0], &projected[index1].posScreen[0], &projected[index2].posScreen[0],
+		                          &sub0, &sub1, &sub2, &depth0, &depth1, &depth2);
+		DLSubpix_StoreDirect(&projected[index0].posScreen[0], sub0);
+		DLSubpix_StoreDirect(&projected[index1].posScreen[0], sub1);
+		DLSubpix_StoreDirect(&projected[index2].posScreen[0], sub2);
+	}
+#else
 	CTR_GteLoadSVec3V3(&vertex0->pos, &vertex1->pos, &vertex2->pos);
 	gte_rtpt();
-#if defined(CTR_PS2)
-	CTR_GteStoreU32(&projected[index0].posScreen[0], MFC2(12));
-	CTR_GteStoreU32(&projected[index1].posScreen[0], MFC2(13));
-	CTR_GteStoreU32(&projected[index2].posScreen[0], MFC2(14));
-	DLSubpix_StoreSlot(&projected[index0].posScreen[0], 0);
-	DLSubpix_StoreSlot(&projected[index1].posScreen[0], 1);
-	DLSubpix_StoreSlot(&projected[index2].posScreen[0], 2);
-#else
 	CTR_GteStoreSXY3(&projected[index0].posScreen[0], &projected[index1].posScreen[0], &projected[index2].posScreen[0]);
-#endif
 	gte_stsz3(&depth0, &depth1, &depth2);
+#endif
 
 	DrawLevelOvr1P_StoreProjectedDepthWord(&projected[index0], depth0);
 	DrawLevelOvr1P_StoreProjectedDepthWord(&projected[index1], depth1);

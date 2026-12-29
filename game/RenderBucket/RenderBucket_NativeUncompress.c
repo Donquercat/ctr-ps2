@@ -146,6 +146,88 @@ static void RenderBucket_ReadNextFrameDeltaComponent(struct RenderBucketDrawCont
 	RenderBucket_ReadDeltaComponentFromStream((const u8 *)ctx->nextVertData, &ctx->nextBitIndex, bits, temporalBase, nextAccum);
 }
 
+#if defined(CTR_PS2)
+#define PS2_RB_VERT_CACHE_SLOTS 64u
+#define PS2_RB_VERT_CACHE_MAX_VERTS 256u
+
+typedef struct
+{
+	const char *vertData;
+	const u32 *deltaArray;
+	s16 posX;
+	s16 posY;
+	s16 posZ;
+	u16 count;
+	u32 frameGen;
+	u8 complete;
+	struct RenderBucketPackedVertex packed[PS2_RB_VERT_CACHE_MAX_VERTS];
+} PS2RBVertCacheSlot;
+
+static PS2RBVertCacheSlot s_ps2RbVertCache[PS2_RB_VERT_CACHE_SLOTS];
+
+static inline void PS2RBVertCache_Bind(struct RenderBucketDrawContext *ctx)
+{
+	ctx->ps2VertCacheHit = 0;
+	ctx->ps2VertCacheRecord = 0;
+	ctx->ps2VertCacheSlot = NULL;
+	ctx->ps2VertCacheData = NULL;
+	ctx->ps2VertCacheCount = 0;
+
+	if ((ctx->idpp->ptrDeltaArray == 0) || (ctx->vertData == NULL) || (ctx->mf == NULL))
+	{
+		return;
+	}
+	if ((ctx->idpp->uncompressFunc != RB_RETAIL_UNCOMPRESS_NORMAL) &&
+	    !((ctx->idpp->uncompressFunc == RB_RETAIL_UNCOMPRESS_NEXTFRAME) &&
+	      ((ctx->idpp->ptrNextFrame == 0) || (ctx->nextVertData == 0))))
+	{
+		return;
+	}
+
+	const uintptr_t h = ((uintptr_t)ctx->vertData >> 3) ^ ((uintptr_t)ctx->idpp->ptrDeltaArray >> 2);
+	PS2RBVertCacheSlot *slot = &s_ps2RbVertCache[h & (PS2_RB_VERT_CACHE_SLOTS - 1u)];
+	if (slot->complete &&
+	    (slot->vertData == ctx->vertData) &&
+	    (slot->deltaArray == (const u32 *)ctx->idpp->ptrDeltaArray) &&
+	    (slot->posX == ctx->mf->pos.x) &&
+	    (slot->posY == ctx->mf->pos.y) &&
+	    (slot->posZ == ctx->mf->pos.z) &&
+	    (((g_ps2SubpixFrameGen - slot->frameGen) & 0x1FFFFu) <= 4u))
+	{
+		slot->frameGen = g_ps2SubpixFrameGen;
+		ctx->ps2VertCacheData = slot->packed;
+		ctx->ps2VertCacheCount = slot->count;
+		ctx->ps2VertCacheHit = 1;
+		return;
+	}
+
+	slot->vertData = ctx->vertData;
+	slot->deltaArray = (const u32 *)ctx->idpp->ptrDeltaArray;
+	slot->posX = ctx->mf->pos.x;
+	slot->posY = ctx->mf->pos.y;
+	slot->posZ = ctx->mf->pos.z;
+	slot->count = 0;
+	slot->complete = 0;
+	slot->frameGen = g_ps2SubpixFrameGen;
+	ctx->ps2VertCacheSlot = slot;
+	ctx->ps2VertCacheData = slot->packed;
+	ctx->ps2VertCacheRecord = 1;
+}
+
+static inline void PS2RBVertCache_Finish(struct RenderBucketDrawContext *ctx)
+{
+	if (ctx->ps2VertCacheRecord && (ctx->ps2VertCacheSlot != NULL))
+	{
+		PS2RBVertCacheSlot *slot = (PS2RBVertCacheSlot *)ctx->ps2VertCacheSlot;
+		if ((u32)ctx->vertexIndex <= PS2_RB_VERT_CACHE_MAX_VERTS)
+		{
+			slot->count = (u16)ctx->vertexIndex;
+			slot->complete = 1;
+		}
+	}
+}
+#endif
+
 struct RenderBucketUncompressResult RenderBucket_UncompressAnimationFrame(struct RenderBucketDrawContext *ctx, u32 command, u16 stackIndex)
 {
 	struct RenderBucketUncompressResult result;
@@ -162,6 +244,19 @@ struct RenderBucketUncompressResult RenderBucket_UncompressAnimationFrame(struct
 		ctx->packedStack[stackIndex] = result.packed;
 		return result;
 	}
+
+#if defined(CTR_PS2)
+	if (ctx->ps2VertCacheHit && ((u32)ctx->vertexIndex < (u32)ctx->ps2VertCacheCount))
+	{
+		struct RenderBucketPackedVertex packed = ctx->ps2VertCacheData[ctx->vertexIndex];
+		struct RenderBucketPackedVertex *scratchVertex = RenderBucket_PackedVertexScratch(stackIndex);
+		ctx->packedStack[stackIndex] = packed;
+		*scratchVertex = packed;
+		result.packed = packed;
+		result.color = RenderBucket_GetCommandColor(ctx, command);
+		return result;
+	}
+#endif
 
 	if (deltaArray != 0)
 	{
@@ -196,6 +291,19 @@ struct RenderBucketUncompressResult RenderBucket_UncompressAnimationFrame(struct
 	}
 
 	result.packed = RenderBucket_CachePackedVertex(ctx, stackIndex);
+#if defined(CTR_PS2)
+	if (ctx->ps2VertCacheRecord)
+	{
+		if ((u32)ctx->vertexIndex < PS2_RB_VERT_CACHE_MAX_VERTS)
+		{
+			ctx->ps2VertCacheData[ctx->vertexIndex] = result.packed;
+		}
+		else
+		{
+			ctx->ps2VertCacheRecord = 0;
+		}
+	}
+#endif
 	result.color = RenderBucket_GetCommandColor(ctx, command);
 	return result;
 }

@@ -42,6 +42,9 @@ void RenderBucket_DrawFunc_Normal(struct RenderBucketDrawContext *ctx)
 	// NOTE(aalhendi): Native uses the explicit context command/FIFO ABI.
 	pCmd = (u32 *)ctx->idpp->ptrCommandList;
 	pCmd++;
+#if defined(CTR_PS2)
+	PS2RBVertCache_Bind(ctx);
+#endif
 
 	while (*pCmd != 0xffffffff)
 	{
@@ -68,10 +71,12 @@ void RenderBucket_DrawFunc_Normal(struct RenderBucketDrawContext *ctx)
 			ctx->vertexIndex++;
 		}
 
+#if !defined(CTR_PS2)
 		ctx->tempCoords[0] = ctx->tempCoords[1];
 		ctx->tempCoords[1] = ctx->tempCoords[2];
 		ctx->tempCoords[2] = ctx->tempCoords[3];
 		ctx->tempCoords[3] = ctx->stack[stackIndex];
+#endif
 		ctx->tempPacked[0] = ctx->tempPacked[1];
 		ctx->tempPacked[1] = ctx->tempPacked[2];
 		ctx->tempPacked[2] = ctx->tempPacked[3];
@@ -99,7 +104,9 @@ void RenderBucket_DrawFunc_Normal(struct RenderBucketDrawContext *ctx)
 
 		if (reuseFirstVertex != 0)
 		{
+#if !defined(CTR_PS2)
 			ctx->tempCoords[1] = ctx->tempCoords[0];
+#endif
 			ctx->tempPacked[1] = ctx->tempPacked[0];
 			ctx->tempColor[1] = ctx->tempColor[0];
 		}
@@ -143,6 +150,9 @@ void RenderBucket_DrawFunc_Normal(struct RenderBucketDrawContext *ctx)
 
 		ctx->stripLength++;
 	}
+#if defined(CTR_PS2)
+	PS2RBVertCache_Finish(ctx);
+#endif
 }
 
 static void RenderBucket_DrawFunc_NormalAlt(struct RenderBucketDrawContext *ctx)
@@ -188,10 +198,12 @@ static void RenderBucket_DrawFunc_NormalAlt(struct RenderBucketDrawContext *ctx)
 			ctx->vertexIndex++;
 		}
 
+#if !defined(CTR_PS2)
 		ctx->tempCoords[0] = ctx->tempCoords[1];
 		ctx->tempCoords[1] = ctx->tempCoords[2];
 		ctx->tempCoords[2] = ctx->tempCoords[3];
 		ctx->tempCoords[3] = ctx->stack[stackIndex];
+#endif
 		ctx->tempPacked[0] = ctx->tempPacked[1];
 		ctx->tempPacked[1] = ctx->tempPacked[2];
 		ctx->tempPacked[2] = ctx->tempPacked[3];
@@ -291,4 +303,7 @@ static void RenderBucket_DrawFunc_NormalAlt(struct RenderBucketDrawContext *ctx)
 
 		ctx->stripLength++;
 	}
+#if defined(CTR_PS2)
+	PS2RBVertCache_Finish(ctx);
+#endif
 }

@@ -510,22 +510,28 @@ static void DrawLevelOvr1P_ProjectFullDynamicLastPair(struct LevVertex *vertices
 	DrawLevelOvr1P_CopySourceVertex(&projected[7], vertex7);
 	DrawLevelOvr1P_CopySourceVertex(&projected[8], vertex8);
 
+#if defined(CTR_PS2)
+	{
+		u32 sub7, sub8;
+		(void)unusedSxy;
+		(void)unusedDepth;
+		GTE_ProjectPointFast_PS2((float)vertex7->pos.x, (float)vertex7->pos.y, (float)vertex7->pos.z,
+		                         &projected[7].posScreen[0], &sub7, &depth7);
+		GTE_ProjectPointFast_PS2((float)vertex8->pos.x, (float)vertex8->pos.y, (float)vertex8->pos.z,
+		                         &projected[8].posScreen[0], &sub8, &depth8);
+		DLSubpix_StoreDirect(&projected[7].posScreen[0], sub7);
+		DLSubpix_StoreDirect(&projected[8].posScreen[0], sub8);
+	}
+#else
 	// NOTE(aalhendi): Retail 0x800a11e0 uses ldv01, preserving V2 from vertex 6.
 	MTC2(CTR_ReadU32LE(&vertex7->pos.x), 0);
 	MTC2(CTR_ReadU32LE(&vertex7->pos.z), 1);
 	MTC2(CTR_ReadU32LE(&vertex8->pos.x), 2);
 	MTC2(CTR_ReadU32LE(&vertex8->pos.z), 3);
 	gte_rtpt();
-#if defined(CTR_PS2)
-	CTR_GteStoreU32(&projected[7].posScreen[0], MFC2(12));
-	CTR_GteStoreU32(&projected[8].posScreen[0], MFC2(13));
-	CTR_GteStoreU32(&unusedSxy[0], MFC2(14));
-	DLSubpix_StoreSlot(&projected[7].posScreen[0], 0);
-	DLSubpix_StoreSlot(&projected[8].posScreen[0], 1);
-#else
 	CTR_GteStoreSXY3(&projected[7].posScreen[0], &projected[8].posScreen[0], &unusedSxy[0]);
-#endif
 	gte_stsz3(&depth7, &depth8, &unusedDepth);
+#endif
 	DrawLevelOvr1P_StoreProjectedDepthWord(&projected[7], depth7);
 	DrawLevelOvr1P_StoreProjectedDepthWord(&projected[8], depth8);
 }

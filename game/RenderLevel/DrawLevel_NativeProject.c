@@ -5,15 +5,19 @@ static void DrawLevelOvr1P_ProjectFullDynamicLowFourth(struct LevVertex *vertice
 
 	DrawLevelOvr1P_CopySourceVertex(&projected[3], vertex);
 
+#if defined(CTR_PS2)
+	{
+		u32 sub;
+		GTE_ProjectPointFast_PS2((float)vertex->pos.x, (float)vertex->pos.y, (float)vertex->pos.z,
+		                         &projected[3].posScreen[0], &sub, &depth);
+		DLSubpix_StoreDirect(&projected[3].posScreen[0], sub);
+	}
+#else
 	CTR_GteLoadSVec3V0(&vertex->pos);
 	gte_rtps();
-#if defined(CTR_PS2)
-	CTR_GteStoreU32(&projected[3].posScreen[0], MFC2(14));
-	DLSubpix_StoreSlot(&projected[3].posScreen[0], 2);
-#else
 	CTR_GteStoreSXY(&projected[3].posScreen[0]);
-#endif
 	gte_stsz(&depth);
+#endif
 	DrawLevelOvr1P_StoreProjectedDepthWord(&projected[3], depth);
 }
 
@@ -74,18 +78,32 @@ static int DrawLevelOvr1P_ProjectListVertexTriple(struct LevVertex *vertices, co
 	u32 depth2;
 	s32 gteFlag;
 
+#if defined(CTR_PS2)
+	{
+		u32 sub0, sub1, sub2;
+		gteFlag = (s32)GTE_ProjectTripleFast_PS2(&vertex0->pos.x, &vertex1->pos.x, &vertex2->pos.x,
+		                                         &projected[index0].posScreen[0], &projected[index1].posScreen[0], &projected[index2].posScreen[0],
+		                                         &sub0, &sub1, &sub2, &depth0, &depth1, &depth2);
+		DrawLevelOvr1P_CopyColorWord(projected[index0].color_hi, vertex0->color_hi);
+		DrawLevelOvr1P_CopyColorWord(projected[index1].color_hi, vertex1->color_hi);
+		DrawLevelOvr1P_CopyColorWord(projected[index2].color_hi, vertex2->color_hi);
+		DrawLevelOvr1P_StoreProjectedDepthWord(&projected[index0], depth0);
+		if (((u32)gteFlag & DRAW_LEVEL_OVR1P_GTE_RTPT_OVERFLOW) != 0)
+		{
+			return 1;
+		}
+		DLSubpix_StoreDirect(&projected[index0].posScreen[0], sub0);
+		DLSubpix_StoreDirect(&projected[index1].posScreen[0], sub1);
+		DLSubpix_StoreDirect(&projected[index2].posScreen[0], sub2);
+	}
+#else
 	CTR_GteLoadSVec3V3(&vertex0->pos, &vertex1->pos, &vertex2->pos);
 	gte_rtpt();
 
 	DrawLevelOvr1P_CopyColorWord(projected[index0].color_hi, vertex0->color_hi);
 	DrawLevelOvr1P_CopyColorWord(projected[index1].color_hi, vertex1->color_hi);
 	DrawLevelOvr1P_CopyColorWord(projected[index2].color_hi, vertex2->color_hi);
-#if defined(CTR_PS2)
-	CTR_GteStoreU32(&projected[index0].posScreen[0], MFC2(12));
-	DLSubpix_StoreSlot(&projected[index0].posScreen[0], 0);
-#else
 	CTR_GteStoreSXY0(&projected[index0].posScreen[0]);
-#endif
 	gte_stflg(&gteFlag);
 	depth0 = MFC2(17);
 	DrawLevelOvr1P_StoreProjectedDepthWord(&projected[index0], depth0);
@@ -94,18 +112,11 @@ static int DrawLevelOvr1P_ProjectListVertexTriple(struct LevVertex *vertices, co
 		return 1;
 	}
 
-#if defined(CTR_PS2)
-	CTR_GteStoreU32(&projected[index1].posScreen[0], MFC2(13));
-	DLSubpix_StoreSlot(&projected[index1].posScreen[0], 1);
-	depth1 = MFC2(18);
-	CTR_GteStoreU32(&projected[index2].posScreen[0], MFC2(14));
-	DLSubpix_StoreSlot(&projected[index2].posScreen[0], 2);
-#else
 	CTR_GteStoreSXY1(&projected[index1].posScreen[0]);
 	depth1 = MFC2(18);
 	CTR_GteStoreSXY2(&projected[index2].posScreen[0]);
-#endif
 	depth2 = MFC2(19);
+#endif
 	DrawLevelOvr1P_CopyProjectedSource(vertex0, &projected[index0], source, 0);
 	DrawLevelOvr1P_CopyProjectedSource(vertex1, &projected[index1], source, 0);
 	DrawLevelOvr1P_CopyProjectedSource(vertex2, &projected[index2], source, 0);
@@ -163,19 +174,22 @@ static void DrawLevelOvr1P_ProjectRenderedVertexTriple(struct LevVertex *vertice
 	DrawLevelOvr1P_CopyProjectedSource(vertex1, &projected[index1], source, 1);
 	DrawLevelOvr1P_CopyProjectedSource(vertex2, &projected[index2], source, 1);
 
+#if defined(CTR_PS2)
+	{
+		u32 sub0, sub1, sub2;
+		GTE_ProjectTripleFast_PS2(&vertex0->pos.x, &vertex1->pos.x, &vertex2->pos.x,
+		                          &projected[index0].posScreen[0], &projected[index1].posScreen[0], &projected[index2].posScreen[0],
+		                          &sub0, &sub1, &sub2, &depth0, &depth1, &depth2);
+		DLSubpix_StoreDirect(&projected[index0].posScreen[0], sub0);
+		DLSubpix_StoreDirect(&projected[index1].posScreen[0], sub1);
+		DLSubpix_StoreDirect(&projected[index2].posScreen[0], sub2);
+	}
+#else
 	CTR_GteLoadSVec3V3(&vertex0->pos, &vertex1->pos, &vertex2->pos);
 	gte_rtpt();
-#if defined(CTR_PS2)
-	CTR_GteStoreU32(&projected[index0].posScreen[0], MFC2(12));
-	CTR_GteStoreU32(&projected[index1].posScreen[0], MFC2(13));
-	CTR_GteStoreU32(&projected[index2].posScreen[0], MFC2(14));
-	DLSubpix_StoreSlot(&projected[index0].posScreen[0], 0);
-	DLSubpix_StoreSlot(&projected[index1].posScreen[0], 1);
-	DLSubpix_StoreSlot(&projected[index2].posScreen[0], 2);
-#else
 	CTR_GteStoreSXY3(&projected[index0].posScreen[0], &projected[index1].posScreen[0], &projected[index2].posScreen[0]);
-#endif
 	gte_stsz3(&depth0, &depth1, &depth2);
+#endif
 
 	DrawLevelOvr1P_SetProjectedDepth(&projected[index0], depth0, DRAW_LEVEL_OVR1P_CLIP_BYTES_RENDERED);
 	DrawLevelOvr1P_SetProjectedDepth(&projected[index1], depth1, DRAW_LEVEL_OVR1P_CLIP_BYTES_RENDERED);
@@ -254,14 +268,30 @@ static inline int DrawLevelOvr1P_NclipProjected(const struct DrawLevelOvr1PScrat
 	const struct DrawLevelOvr1PScratchVertex *vertex1 = &projected[indices[1]];
 	const struct DrawLevelOvr1PScratchVertex *vertex2 = &projected[indices[2]];
 #if defined(CTR_PS2)
-	const s32 sx0 = vertex0->posScreen[0];
-	const s32 sy0 = vertex0->posScreen[1];
-	const s32 sx1 = vertex1->posScreen[0];
-	const s32 sy1 = vertex1->posScreen[1];
-	const s32 sx2 = vertex2->posScreen[0];
-	const s32 sy2 = vertex2->posScreen[1];
+	const u32 i0 = DLSubpix_Idx(&vertex0->posScreen[0]);
+	const u32 i1 = DLSubpix_Idx(&vertex1->posScreen[0]);
+	const u32 i2 = DLSubpix_Idx(&vertex2->posScreen[0]);
+	if ((s_dlScratchSubpixValid[i0] & s_dlScratchSubpixValid[i1] & s_dlScratchSubpixValid[i2]) != 0)
+	{
+		const u32 p0 = s_dlScratchSubpixXY[i0];
+		const u32 p1 = s_dlScratchSubpixXY[i1];
+		const u32 p2 = s_dlScratchSubpixXY[i2];
+		const float x0 = (float)(s16)p0, y0 = (float)(s16)(p0 >> 16);
+		const float x1 = (float)(s16)p1, y1 = (float)(s16)(p1 >> 16);
+		const float x2 = (float)(s16)p2, y2 = (float)(s16)(p2 >> 16);
+		const float cross = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+		return (cross > 0.0f) ? 1 : ((cross < 0.0f) ? -1 : 0);
+	}
+	{
+		const s32 sx0 = vertex0->posScreen[0];
+		const s32 sy0 = vertex0->posScreen[1];
+		const s32 sx1 = vertex1->posScreen[0];
+		const s32 sy1 = vertex1->posScreen[1];
+		const s32 sx2 = vertex2->posScreen[0];
+		const s32 sy2 = vertex2->posScreen[1];
 
-	return sx0 * (sy1 - sy2) + sx1 * (sy2 - sy0) + sx2 * (sy0 - sy1);
+		return sx0 * (sy1 - sy2) + sx1 * (sy2 - sy0) + sx2 * (sy0 - sy1);
+	}
 #else
 	u32 sxy2;
 	s32 nclip;
@@ -411,14 +441,37 @@ static void DrawLevelOvr1P_BuildSubdivideMidpoint(struct DrawLevelOvr1PScratchVe
 	dstMidUv[1] = (u8)(((u32)srcAUv[1] + (u32)srcBUv[1]) >> 1);
 
 #if defined(CTR_PS2)
-	GTE_FastRTPS_Midpoint_PS2(srcA->pos, srcB->pos, dstMid->pos);
-	DrawLevelOvr1P_CopyProjectedScreenDepth(dstA, srcA);
-	if (dstB != NULL)
 	{
-		DrawLevelOvr1P_CopyProjectedScreenDepth(dstB, srcB);
+		const u32 idxA = DLSubpix_Idx(&srcA->posScreen[0]);
+		const u32 idxB = DLSubpix_Idx(&srcB->posScreen[0]);
+		const u32 idxMid = DLSubpix_Idx(&dstMid->posScreen[0]);
+		const float ax = s_dlScratchPosFValid[idxA] ? s_dlScratchPosF[idxA][0] : (float)srcA->pos[0];
+		const float ay = s_dlScratchPosFValid[idxA] ? s_dlScratchPosF[idxA][1] : (float)srcA->pos[1];
+		const float az = s_dlScratchPosFValid[idxA] ? s_dlScratchPosF[idxA][2] : (float)srcA->pos[2];
+		const float bx = s_dlScratchPosFValid[idxB] ? s_dlScratchPosF[idxB][0] : (float)srcB->pos[0];
+		const float by = s_dlScratchPosFValid[idxB] ? s_dlScratchPosF[idxB][1] : (float)srcB->pos[1];
+		const float bz = s_dlScratchPosFValid[idxB] ? s_dlScratchPosF[idxB][2] : (float)srcB->pos[2];
+		const float mx = (ax + bx) * 0.5f;
+		const float my = (ay + by) * 0.5f;
+		const float mz = (az + bz) * 0.5f;
+		u32 subMid;
+
+		dstMid->pos[0] = (s16)(((s32)srcA->pos[0] + (s32)srcB->pos[0]) >> 1);
+		dstMid->pos[1] = (s16)(((s32)srcA->pos[1] + (s32)srcB->pos[1]) >> 1);
+		dstMid->pos[2] = (s16)(((s32)srcA->pos[2] + (s32)srcB->pos[2]) >> 1);
+		DrawLevelOvr1P_CopyProjectedScreenDepth(dstA, srcA);
+		if (dstB != NULL)
+		{
+			DrawLevelOvr1P_CopyProjectedScreenDepth(dstB, srcB);
+		}
+		GTE_ProjectPointFast_PS2(mx, my, mz, &dstMid->posScreen[0], &subMid, &depth);
+		s_dlScratchSubpixXY[idxMid] = subMid;
+		s_dlScratchSubpixValid[idxMid] = 1;
+		s_dlScratchPosF[idxMid][0] = mx;
+		s_dlScratchPosF[idxMid][1] = my;
+		s_dlScratchPosF[idxMid][2] = mz;
+		s_dlScratchPosFValid[idxMid] = 1;
 	}
-	CTR_GteStoreU32(&dstMid->posScreen[0], MFC2(14));
-	DLSubpix_StoreSlot(&dstMid->posScreen[0], 2);
 #else
 	dstMid->pos[0] = (s16)(((s32)srcA->pos[0] + (s32)srcB->pos[0]) >> 1);
 	dstMid->pos[1] = (s16)(((s32)srcA->pos[1] + (s32)srcB->pos[1]) >> 1);
@@ -431,8 +484,8 @@ static void DrawLevelOvr1P_BuildSubdivideMidpoint(struct DrawLevelOvr1PScratchVe
 		DrawLevelOvr1P_CopyProjectedScreenDepth(dstB, srcB);
 	}
 	CTR_GteStoreSXY(&dstMid->posScreen[0]);
-#endif
 	gte_stsz(&depth);
+#endif
 	if (writeClipBytes)
 	{
 		DrawLevelOvr1P_SetProjectedDepth(dstMid, depth, DRAW_LEVEL_OVR1P_CLIP_BYTES_RENDERED);
@@ -832,16 +885,39 @@ static void DrawLevelOvr1P_AdjustFullDynamicMidVertex(struct DrawLevelOvr1PScrat
 	CTR_WriteU32LE(mid->color_hi, color);
 
 	u32 depth;
+#if defined(CTR_PS2)
+	{
+		const u32 idxMid = DLSubpix_Idx(&mid->posScreen[0]);
+		float fvx, fvy, fvz;
+		u32 subMid;
+		if (factor >= 0x1000)
+		{
+			fvx = (float)((s32)endpointA->pos[0] + (s32)endpointB->pos[0]) * 0.5f;
+			fvy = (float)((s32)endpointA->pos[1] + (s32)endpointB->pos[1]) * 0.5f;
+			fvz = (float)((s32)endpointA->pos[2] + (s32)endpointB->pos[2]) * 0.5f;
+			s_dlScratchPosF[idxMid][0] = fvx;
+			s_dlScratchPosF[idxMid][1] = fvy;
+			s_dlScratchPosF[idxMid][2] = fvz;
+			s_dlScratchPosFValid[idxMid] = 1;
+		}
+		else
+		{
+			fvx = (float)midpoint[0];
+			fvy = (float)midpoint[1];
+			fvz = (float)midpoint[2];
+			s_dlScratchPosFValid[idxMid] = 0;
+		}
+		GTE_ProjectPointFast_PS2(fvx, fvy, fvz, &mid->posScreen[0], &subMid, &depth);
+		s_dlScratchSubpixXY[idxMid] = subMid;
+		s_dlScratchSubpixValid[idxMid] = 1;
+	}
+#else
 	MTC2(CTR_ReadU32At(&mid->pos[0], 0), 0);
 	MTC2((u32)(s32)mid->pos[2], 1);
 	gte_rtps();
-#if defined(CTR_PS2)
-	CTR_GteStoreU32(&mid->posScreen[0], MFC2(14));
-	DLSubpix_StoreSlot(&mid->posScreen[0], 2);
-#else
 	CTR_GteStoreSXY(&mid->posScreen[0]);
-#endif
 	gte_stsz(&depth);
+#endif
 	DrawLevelOvr1P_StoreProjectedDepthWord(mid, depth);
 }
 

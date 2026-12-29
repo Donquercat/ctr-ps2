@@ -270,6 +270,13 @@ struct RenderBucketDrawContext
 	int vertexIndex;
 	int splitPlane;
 	int waterSplitSide;
+#if defined(CTR_PS2)
+	struct RenderBucketPackedVertex *ps2VertCacheData;
+	void *ps2VertCacheSlot;
+	u16 ps2VertCacheCount;
+	u8 ps2VertCacheHit;
+	u8 ps2VertCacheRecord;
+#endif
 };
 
 enum
@@ -309,13 +316,13 @@ static struct InstDrawPerPlayer *RenderBucket_InstancePlayerIdpp(struct Instance
 	return (struct InstDrawPerPlayer *)(void *)((u8 *)instPlayerBase + sizeof(struct Instance));
 }
 
-static int RenderBucket_SignExtendBits(u32 value, int bits)
+static inline int RenderBucket_SignExtendBits(u32 value, int bits)
 {
 	int shift = 32 - bits;
 	return (s32)(value << shift) >> shift;
 }
 
-static int RenderBucket_GetSignedBits(const u8 *vertData, int *bitIndex, int bits)
+static inline int RenderBucket_GetSignedBits(const u8 *vertData, int *bitIndex, int bits)
 {
 	int const b = *bitIndex >> 5;
 	int const e = 32 - bits;

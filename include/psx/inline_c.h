@@ -154,10 +154,37 @@ static inline int doCOP2(int op)
 {
 	if (op == 0x01400006) /* NCLIP */
 	{
-		const s32 sx0 = C2_SX0, sy0 = C2_SY0;
-		const s32 sx1 = C2_SX1, sy1 = C2_SY1;
-		const s32 sx2 = C2_SX2, sy2 = C2_SY2;
-		C2_MAC0 = sx0 * (sy1 - sy2) + sx1 * (sy2 - sy0) + sx2 * (sy0 - sy1);
+		if ((g_ps2GteSubpixValid[0] & g_ps2GteSubpixValid[1] & g_ps2GteSubpixValid[2]) != 0)
+		{
+			const u32 p0 = g_ps2GteSubpixXY[0];
+			const u32 p1 = g_ps2GteSubpixXY[1];
+			const u32 p2 = g_ps2GteSubpixXY[2];
+			const float x0 = (float)(s16)p0, y0 = (float)(s16)(p0 >> 16);
+			const float x1 = (float)(s16)p1, y1 = (float)(s16)(p1 >> 16);
+			const float x2 = (float)(s16)p2, y2 = (float)(s16)(p2 >> 16);
+			const float cross = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+			if (cross > 0.0f)
+			{
+				s32 scaled = (s32)(cross * (1.0f / 256.0f));
+				C2_MAC0 = (scaled > 0) ? scaled : 1;
+			}
+			else if (cross < 0.0f)
+			{
+				s32 scaled = (s32)(cross * (1.0f / 256.0f));
+				C2_MAC0 = (scaled < 0) ? scaled : -1;
+			}
+			else
+			{
+				C2_MAC0 = 0;
+			}
+		}
+		else
+		{
+			const s32 sx0 = C2_SX0, sy0 = C2_SY0;
+			const s32 sx1 = C2_SX1, sy1 = C2_SY1;
+			const s32 sx2 = C2_SX2, sy2 = C2_SY2;
+			C2_MAC0 = sx0 * (sy1 - sy2) + sx1 * (sy2 - sy0) + sx2 * (sy0 - sy1);
+		}
 		C2_FLAG = 0;
 		return 1;
 	}

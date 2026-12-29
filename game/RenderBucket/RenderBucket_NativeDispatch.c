@@ -27,6 +27,10 @@ static void RenderBucket_LoadSpecialMirroredRTPS(struct RenderBucketDrawContext 
 		// Reflection repeats this at 0x8006ccf4-0x8006cd00.
 		ctx->specialMirrorRegs.sxy1 = ctx->specialMirrorRegs.sxy0;
 		ctx->specialMirrorRegs.sz2 = ctx->specialMirrorRegs.sz1;
+#if defined(CTR_PS2)
+		ctx->specialMirrorRegs.subpixXY[1] = ctx->specialMirrorRegs.subpixXY[0];
+		ctx->specialMirrorRegs.subpixValid[1] = ctx->specialMirrorRegs.subpixValid[0];
+#endif
 	}
 
 	MTC2(RenderBucket_MirrorSpecialPackedXY(ctx, ctx->tempPacked[3].xy), 0);
@@ -35,6 +39,12 @@ static void RenderBucket_LoadSpecialMirroredRTPS(struct RenderBucketDrawContext 
 	MTC2(ctx->specialMirrorRegs.sz2, 18);
 	MTC2(ctx->specialMirrorRegs.sxy2, 14);
 	MTC2(ctx->specialMirrorRegs.sz3, 19);
+#if defined(CTR_PS2)
+	g_ps2GteSubpixXY[1] = ctx->specialMirrorRegs.subpixXY[1];
+	g_ps2GteSubpixValid[1] = ctx->specialMirrorRegs.subpixValid[1];
+	g_ps2GteSubpixXY[2] = ctx->specialMirrorRegs.subpixXY[2];
+	g_ps2GteSubpixValid[2] = ctx->specialMirrorRegs.subpixValid[2];
+#endif
 	gte_rtps();
 }
 

@@ -718,6 +718,122 @@ void GTE_FastRTPS_Midpoint_PS2(const s16 *posA, const s16 *posB, s16 *dstPosOut)
 	 * mathematically on the neighbor's un-subdivided edge with ZERO T-junction gaps! */
 	GTE_FastRTPS_FloatCommon_PS2((float)mx2 * 0.5f, (float)my2 * 0.5f, (float)mz2 * 0.5f);
 }
+
+/* Ultra-fast direct level-vertex projection on PS2 EE: bypasses GTE register pack/unpack,
+ * MAC/IR clamping, and unused 64-bit depth-cue (DPQ) math (~2x faster for DrawLevel!). */
+u32 GTE_ProjectPointFast_PS2(float fvx, float fvy, float fvz, s16 *outSxy, u32 *outSubpix, u32 *outDepth)
+{
+	if (g_ps2GteMatDirty)
+	{
+		GTE_UpdateFloatCache_PS2();
+	}
+	const float cx = s_fTx + s_fR11 * fvx + s_fR12 * fvy + s_fR13 * fvz;
+	const float cy = s_fTy + s_fR21 * fvx + s_fR22 * fvy + s_fR23 * fvz;
+	const float cz = s_fTz + s_fR31 * fvx + s_fR32 * fvy + s_fR33 * fvz;
+
+	s32 szTmp = (s32)cz;
+	if (szTmp > 0xffff) szTmp = 0xffff;
+	else if (szTmp < 0) szTmp = 0;
+	const u32 szCur = (u32)szTmp;
+	*outDepth = szCur;
+
+	float invZ16;
+	u32 overflow = 0;
+	if ((s_hVal < (szCur << 1)) && (cz > 0.5f))
+	{
+		invZ16 = s_fH16 / cz;
+	}
+	else
+	{
+		overflow = 0x20000u;
+		invZ16 = 31.999755859375f;
+	}
+
+	const float fsx16 = s_fOfx16 + cx * invZ16;
+	const float fsy16 = s_fOfy16 + cy * invZ16;
+
+	s32 sx16, sy16;
+	if (fsx16 > 16368.0f) sx16 = 16368;
+	else if (fsx16 < -16384.0f) sx16 = -16384;
+	else sx16 = (s32)(fsx16 + 16384.5f) - 16384;
+
+	if (fsy16 > 16368.0f) sy16 = 16368;
+	else if (fsy16 < -16384.0f) sy16 = -16384;
+	else sy16 = (s32)(fsy16 + 16384.5f) - 16384;
+
+	outSxy[0] = (s16)(sx16 >> 4);
+	outSxy[1] = (s16)(sy16 >> 4);
+	*outSubpix = ((u32)(u16)(s16)sx16) | (((u32)(u16)(s16)sy16) << 16);
+	return overflow;
+}
+
+u32 GTE_ProjectTripleFast_PS2(const s16 *p0, const s16 *p1, const s16 *p2, s16 *sxy0, s16 *sxy1, s16 *sxy2, u32 *sub0, u32 *sub1, u32 *sub2,
+                              u32 *d0, u32 *d1, u32 *d2)
+{
+	if (g_ps2GteMatDirty)
+	{
+		GTE_UpdateFloatCache_PS2();
+	}
+	const float fR11 = s_fR11, fR12 = s_fR12, fR13 = s_fR13;
+	const float fR21 = s_fR21, fR22 = s_fR22, fR23 = s_fR23;
+	const float fR31 = s_fR31, fR32 = s_fR32, fR33 = s_fR33;
+	const float fTx = s_fTx, fTy = s_fTy, fTz = s_fTz;
+	const u32 hVal = s_hVal;
+	const float fH16 = s_fH16;
+	const float fOfx16 = s_fOfx16;
+	const float fOfy16 = s_fOfy16;
+	const s16 *const pts[3] = {p0, p1, p2};
+	s16 *const sxys[3] = {sxy0, sxy1, sxy2};
+	u32 *const subs[3] = {sub0, sub1, sub2};
+	u32 *const ds[3] = {d0, d1, d2};
+	u32 overflow = 0;
+
+	for (int v = 0; v < 3; v++)
+	{
+		const s16 *p = pts[v];
+		const float fvx = (float)p[0];
+		const float fvy = (float)p[1];
+		const float fvz = (float)p[2];
+
+		const float cx = fTx + fR11 * fvx + fR12 * fvy + fR13 * fvz;
+		const float cy = fTy + fR21 * fvx + fR22 * fvy + fR23 * fvz;
+		const float cz = fTz + fR31 * fvx + fR32 * fvy + fR33 * fvz;
+
+		s32 szTmp = (s32)cz;
+		if (szTmp > 0xffff) szTmp = 0xffff;
+		else if (szTmp < 0) szTmp = 0;
+		const u32 szCur = (u32)szTmp;
+		*ds[v] = szCur;
+
+		float invZ16;
+		if ((hVal < (szCur << 1)) && (cz > 0.5f))
+		{
+			invZ16 = fH16 / cz;
+		}
+		else
+		{
+			overflow = 0x20000u;
+			invZ16 = 31.999755859375f;
+		}
+
+		const float fsx16 = fOfx16 + cx * invZ16;
+		const float fsy16 = fOfy16 + cy * invZ16;
+
+		s32 sx16, sy16;
+		if (fsx16 > 16368.0f) sx16 = 16368;
+		else if (fsx16 < -16384.0f) sx16 = -16384;
+		else sx16 = (s32)(fsx16 + 16384.5f) - 16384;
+
+		if (fsy16 > 16368.0f) sy16 = 16368;
+		else if (fsy16 < -16384.0f) sy16 = -16384;
+		else sy16 = (s32)(fsy16 + 16384.5f) - 16384;
+
+		sxys[v][0] = (s16)(sx16 >> 4);
+		sxys[v][1] = (s16)(sy16 >> 4);
+		*subs[v] = ((u32)(u16)(s16)sx16) | (((u32)(u16)(s16)sy16) << 16);
+	}
+	return overflow;
+}
 #endif
 
 void GTE_FastRTPS_SF1_LM0(void)
