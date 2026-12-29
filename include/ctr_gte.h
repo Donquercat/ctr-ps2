@@ -116,13 +116,136 @@ static inline void CTR_GteLoadLVL(const s32 *v)
 #define PS2_SUBPIX_MAGIC      0xA5u
 extern u32 g_ps2GteSubpixXY[3];
 extern u8 g_ps2GteSubpixValid[3];
+extern u8 g_ps2GteMatDirty;
 extern u32 g_ps2SubpixXY[PS2_SUBPIX_TABLE_SIZE];
 extern u32 g_ps2SubpixTag[PS2_SUBPIX_TABLE_SIZE];
 extern u32 g_ps2SubpixFrameGen;
 extern void GTE_FastRTPS_Midpoint_PS2(const s16 *posA, const s16 *posB, s16 *dstPosOut);
-extern u32 GTE_ProjectPointFast_PS2(float fvx, float fvy, float fvz, s16 *outSxy, u32 *outSubpix, u32 *outDepth);
-extern u32 GTE_ProjectTripleFast_PS2(const s16 *p0, const s16 *p1, const s16 *p2, s16 *sxy0, s16 *sxy1, s16 *sxy2, u32 *sub0, u32 *sub1, u32 *sub2,
-                                     u32 *d0, u32 *d1, u32 *d2);
+extern void GTE_UpdateFloatCache_PS2(void);
+
+#ifndef PS2_GTE_FLOAT_CACHE_DEFINED
+#define PS2_GTE_FLOAT_CACHE_DEFINED
+typedef struct PS2GteFloatCache
+{
+	float fR11, fR12, fR13;
+	float fR21, fR22, fR23;
+	float fR31, fR32, fR33;
+	float fTx, fTy, fTz;
+	float fH16, fOfx16, fOfy16;
+	u32 hVal;
+} PS2GteFloatCache;
+#define g_ps2GteFloatCache ((PS2GteFloatCache *)0x70001600u)
+#endif
+
+static inline u32 GTE_ProjectPointFast_PS2(float fvx, float fvy, float fvz, s16 *outSxy, u32 *outSubpix, u32 *outDepth)
+{
+	if (__builtin_expect(g_ps2GteMatDirty != 0, 0))
+	{
+		GTE_UpdateFloatCache_PS2();
+	}
+	const PS2GteFloatCache *c = g_ps2GteFloatCache;
+	const float cx = c->fTx + c->fR11 * fvx + c->fR12 * fvy + c->fR13 * fvz;
+	const float cy = c->fTy + c->fR21 * fvx + c->fR22 * fvy + c->fR23 * fvz;
+	const float cz = c->fTz + c->fR31 * fvx + c->fR32 * fvy + c->fR33 * fvz;
+
+	s32 szTmp = (s32)cz;
+	if (szTmp > 0xffff) szTmp = 0xffff;
+	else if (szTmp < 0) szTmp = 0;
+	const u32 szCur = (u32)szTmp;
+	*outDepth = szCur;
+
+	float invZ16;
+	u32 overflow = 0;
+	if ((c->hVal < (szCur << 1)) && (cz > 0.5f))
+	{
+		invZ16 = c->fH16 / cz;
+	}
+	else
+	{
+		overflow = 0x20000u;
+		invZ16 = 31.999755859375f;
+	}
+
+	const float fsx16 = c->fOfx16 + cx * invZ16;
+	const float fsy16 = c->fOfy16 + cy * invZ16;
+
+	s32 sx16, sy16;
+	if (fsx16 > 16368.0f) sx16 = 16368;
+	else if (fsx16 < -16384.0f) sx16 = -16384;
+	else sx16 = (s32)(fsx16 + 16384.5f) - 16384;
+
+	if (fsy16 > 16368.0f) sy16 = 16368;
+	else if (fsy16 < -16384.0f) sy16 = -16384;
+	else sy16 = (s32)(fsy16 + 16384.5f) - 16384;
+
+	outSxy[0] = (s16)(sx16 >> 4);
+	outSxy[1] = (s16)(sy16 >> 4);
+	*outSubpix = ((u32)(u16)(s16)sx16) | (((u32)(u16)(s16)sy16) << 16);
+	return overflow;
+}
+
+static inline u32 GTE_ProjectTripleFast_PS2(const s16 *p0, const s16 *p1, const s16 *p2, s16 *sxy0, s16 *sxy1, s16 *sxy2, u32 *sub0, u32 *sub1, u32 *sub2,
+                                            u32 *d0, u32 *d1, u32 *d2)
+{
+	if (__builtin_expect(g_ps2GteMatDirty != 0, 0))
+	{
+		GTE_UpdateFloatCache_PS2();
+	}
+	const PS2GteFloatCache *c = g_ps2GteFloatCache;
+	const float fR11 = c->fR11, fR12 = c->fR12, fR13 = c->fR13;
+	const float fR21 = c->fR21, fR22 = c->fR22, fR23 = c->fR23;
+	const float fR31 = c->fR31, fR32 = c->fR32, fR33 = c->fR33;
+	const float fTx = c->fTx, fTy = c->fTy, fTz = c->fTz;
+	const u32 hVal = c->hVal;
+	const float fH16 = c->fH16;
+	const float fOfx16 = c->fOfx16;
+	const float fOfy16 = c->fOfy16;
+	u32 overflow = 0;
+
+#define PS2_PROJ_VERT(PT, SXY, SUB, DEP)                                                    \
+	do                                                                                      \
+	{                                                                                       \
+		const float _vx = (float)(PT)[0];                                                   \
+		const float _vy = (float)(PT)[1];                                                   \
+		const float _vz = (float)(PT)[2];                                                   \
+		const float _cx = fTx + fR11 * _vx + fR12 * _vy + fR13 * _vz;                       \
+		const float _cy = fTy + fR21 * _vx + fR22 * _vy + fR23 * _vz;                       \
+		const float _cz = fTz + fR31 * _vx + fR32 * _vy + fR33 * _vz;                       \
+		s32 _szTmp = (s32)_cz;                                                              \
+		if (_szTmp > 0xffff) _szTmp = 0xffff;                                               \
+		else if (_szTmp < 0) _szTmp = 0;                                                    \
+		const u32 _szCur = (u32)_szTmp;                                                     \
+		*(DEP) = _szCur;                                                                    \
+		float _invZ16;                                                                      \
+		if ((hVal < (_szCur << 1)) && (_cz > 0.5f))                                         \
+		{                                                                                   \
+			_invZ16 = fH16 / _cz;                                                           \
+		}                                                                                   \
+		else                                                                                \
+		{                                                                                   \
+			overflow = 0x20000u;                                                            \
+			_invZ16 = 31.999755859375f;                                                     \
+		}                                                                                   \
+		const float _fsx16 = fOfx16 + _cx * _invZ16;                                        \
+		const float _fsy16 = fOfy16 + _cy * _invZ16;                                        \
+		s32 _sx16, _sy16;                                                                   \
+		if (_fsx16 > 16368.0f) _sx16 = 16368;                                               \
+		else if (_fsx16 < -16384.0f) _sx16 = -16384;                                        \
+		else _sx16 = (s32)(_fsx16 + 16384.5f) - 16384;                                      \
+		if (_fsy16 > 16368.0f) _sy16 = 16368;                                               \
+		else if (_fsy16 < -16384.0f) _sy16 = -16384;                                        \
+		else _sy16 = (s32)(_fsy16 + 16384.5f) - 16384;                                      \
+		(SXY)[0] = (s16)(_sx16 >> 4);                                                       \
+		(SXY)[1] = (s16)(_sy16 >> 4);                                                       \
+		*(SUB) = ((u32)(u16)(s16)_sx16) | (((u32)(u16)(s16)_sy16) << 16);                   \
+	} while (0)
+
+	PS2_PROJ_VERT(p0, sxy0, sub0, d0);
+	PS2_PROJ_VERT(p1, sxy1, sub1, d1);
+	PS2_PROJ_VERT(p2, sxy2, sub2, d2);
+#undef PS2_PROJ_VERT
+	return overflow;
+}
 
 static inline u8 PS2Subpix_PackFrac(u32 xy16)
 {

@@ -191,12 +191,18 @@ DISPENV *GetDispEnv(DISPENV *env)
 DISPENV *PutDispEnv(DISPENV *env)
 {
 	memcpy(&activeDispEnv, env, sizeof(DISPENV));
+#if defined(CTR_PS2)
+	PS2Renderer_InvalidateDrawEnv();
+#endif
 	return 0;
 }
 
 DRAWENV *PutDrawEnv(DRAWENV *env)
 {
 	memcpy(&activeDrawEnv, env, sizeof(DRAWENV));
+#if defined(CTR_PS2)
+	PS2Renderer_InvalidateDrawEnv();
+#endif
 	return 0;
 }
 

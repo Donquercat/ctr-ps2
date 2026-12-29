@@ -16,6 +16,7 @@
 extern u64 g_ps2ProfParseTicks;
 extern u32 g_ps2StatSplits;
 extern int g_dbg_texturelessMode;
+extern void PS2Renderer_InvalidateDrawEnv(void);
 extern void PS2Renderer_DirectFlush(void);
 extern void PS2Renderer_DirectEmitGT4(const POLY_GT4 *poly, u32 xy0, u32 xy1, u32 xy2, u32 xy3);
 extern void PS2Renderer_DirectEmitGT3(const POLY_GT3 *poly, u32 xy0, u32 xy1, u32 xy2);
@@ -211,6 +212,9 @@ int NativeGpu_RestoreState(const void *src, int srcSize)
 
 	activeDrawEnv = snapshot->drawEnv;
 	activeDispEnv = snapshot->dispEnv;
+#if defined(CTR_PS2)
+	PS2Renderer_InvalidateDrawEnv();
+#endif
 	g_GPUDisabledState = snapshot->gpuDisabledState;
 	s_gpu.psxDrawMaskSet = snapshot->psxDrawMaskSet;
 	ClearSplits();
@@ -1976,6 +1980,9 @@ internal int ProcessDrawEnv(P_TAG *polyTag)
 			if (fullDrawEnvPacket)
 			{
 				activeDrawEnv.dfe = (code >> 10) & 1;
+#if defined(CTR_PS2)
+				PS2Renderer_InvalidateDrawEnv();
+#endif
 			}
 			break;
 		}
@@ -1994,6 +2001,9 @@ internal int ProcessDrawEnv(P_TAG *polyTag)
 			activeDrawEnv.clip.x = code & 1023;
 			activeDrawEnv.clip.y = (code >> 10) & 1023;
 			fullDrawEnvPacket = true;
+#if defined(CTR_PS2)
+			PS2Renderer_InvalidateDrawEnv();
+#endif
 			break;
 		}
 		case 0x4:
@@ -2005,6 +2015,9 @@ internal int ProcessDrawEnv(P_TAG *polyTag)
 			activeDrawEnv.clip.w = activeDrawEnv.clip.w - activeDrawEnv.clip.x + 1;
 			activeDrawEnv.clip.h = activeDrawEnv.clip.h - activeDrawEnv.clip.y + 1;
 			fullDrawEnvPacket = true;
+#if defined(CTR_PS2)
+			PS2Renderer_InvalidateDrawEnv();
+#endif
 			break;
 		}
 		case 0x5:
@@ -2013,6 +2026,9 @@ internal int ProcessDrawEnv(P_TAG *polyTag)
 			activeDrawEnv.ofs[0] = NativeGpu_SignExtend11(code);
 			activeDrawEnv.ofs[1] = NativeGpu_SignExtend11(code >> 11);
 			fullDrawEnvPacket = true;
+#if defined(CTR_PS2)
+			PS2Renderer_InvalidateDrawEnv();
+#endif
 			break;
 		}
 		case 0x6:
@@ -2056,16 +2072,25 @@ internal void ProcessDrawEnvCommand(u32 code)
 	case 0x3:
 		activeDrawEnv.clip.x = code & 1023;
 		activeDrawEnv.clip.y = (code >> 10) & 1023;
+#if defined(CTR_PS2)
+		PS2Renderer_InvalidateDrawEnv();
+#endif
 		break;
 	case 0x4:
 		activeDrawEnv.clip.w = code & 1023;
 		activeDrawEnv.clip.h = (code >> 10) & 1023;
 		activeDrawEnv.clip.w = activeDrawEnv.clip.w - activeDrawEnv.clip.x + 1;
 		activeDrawEnv.clip.h = activeDrawEnv.clip.h - activeDrawEnv.clip.y + 1;
+#if defined(CTR_PS2)
+		PS2Renderer_InvalidateDrawEnv();
+#endif
 		break;
 	case 0x5:
 		activeDrawEnv.ofs[0] = NativeGpu_SignExtend11(code);
 		activeDrawEnv.ofs[1] = NativeGpu_SignExtend11(code >> 11);
+#if defined(CTR_PS2)
+		PS2Renderer_InvalidateDrawEnv();
+#endif
 		break;
 	case 0x6:
 		SetPSXMaskState(code);

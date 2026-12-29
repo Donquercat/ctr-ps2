@@ -183,6 +183,7 @@ static s16 s_directClut = -1;
 static int s_directSemiPass = 0;
 static int s_directSkip = 0;
 static int s_directClipValid = 0;
+static int s_directClipDrawable = 0;
 static u64 s_directClipPacked = 0;
 static u64 s_directDispPacked = 0;
 static int s_directDfe = -1;
@@ -190,6 +191,17 @@ static s32 s_directOfsX16 = 0;
 static s32 s_directOfsY16 = 0;
 static s16 s_directOfsRawX = 0;
 static s16 s_directOfsRawY = 0;
+static s32 s_directBiasX = 0;
+static s32 s_directBiasY = 0;
+static u32 s_directStateKey = 0xFFFFFFFFu;
+static u64 *s_gifFastLimit = NULL;
+u8 g_ps2DrawEnvDirty = 1;
+
+void PS2Renderer_InvalidateDrawEnv(void)
+{
+	g_ps2DrawEnvDirty = 1;
+	s_directStateKey = 0xFFFFFFFFu;
+}
 
 void PS2Renderer_DirectFlush(void);
 
@@ -293,6 +305,7 @@ internal void PS2Renderer_MarkVRAMDirty(int x, int y, int w, int h)
 	}
 	s_lastDrawPage = -1;
 	s_directPage = -1;
+	s_directStateKey = 0xFFFFFFFFu;
 
 	/* Mark overlapping CLUT zones (4 horizontal bands of 256 halfwords each) */
 	int z0 = x >> 8;
@@ -1061,6 +1074,10 @@ void NativeRenderer_BeginScene(void)
 	s_directTextured = -1;
 	s_directPage = -1;
 	s_directClipValid = 0;
+	s_directClipDrawable = 0;
+	s_directStateKey = 0xFFFFFFFFu;
+	s_gifFastLimit = NULL;
+	g_ps2DrawEnvDirty = 1;
 	PS2Renderer_SetScissor(0, PS2_SCREEN_WIDTH - 1, 0, PS2_SCREEN_HEIGHT - 1);
 }
 
@@ -1515,6 +1532,8 @@ void NativeRenderer_SetupClipMode(const RECT16 *clipRect, const DISPENV *display
 	{
 		return;
 	}
+	g_ps2DrawEnvDirty = 1;
+	s_directStateKey = 0xFFFFFFFFu;
 
 	if (!enable || (clipRect == NULL) || (displayEnv == NULL) || (displayEnv->disp.w <= 0) || (displayEnv->disp.h <= 0))
 	{
@@ -1817,11 +1836,13 @@ internal inline void PS2Gif_CloseTag(void)
 	g_ps2StatTris += (u32)(verts / 3);
 	s_gifOpenTag = NULL;
 	s_gifOpenVerts = 0;
+	s_directStateKey = 0xFFFFFFFFu;
 }
 
 void PS2Renderer_DirectFlush(void)
 {
 	PS2Gif_CloseTag();
+	s_directStateKey = 0xFFFFFFFFu;
 	if ((s_gifPtr == s_gifBuf) || (s_gs == NULL))
 	{
 		s_gifPtr = s_gifBuf;
@@ -1847,10 +1868,13 @@ internal inline void PS2Gif_EnsureStarted(void)
 	}
 }
 
-internal inline int PS2Renderer_DirectEnsureClip(void)
+internal int __attribute__((noinline)) PS2Renderer_DirectEnsureClipSlow(void)
 {
-	if (!activeDrawEnv.dfe || (activeDrawEnv.clip.w <= 0) || (activeDrawEnv.clip.h <= 0))
+	g_ps2DrawEnvDirty = 0;
+	if ((s_gs == NULL) || !activeDrawEnv.dfe || (activeDrawEnv.clip.w <= 0) || (activeDrawEnv.clip.h <= 0))
 	{
+		s_directClipDrawable = 0;
+		s_directStateKey = 0xFFFFFFFFu;
 		return 0;
 	}
 	u64 clipPack, dispPack;
@@ -1910,10 +1934,22 @@ internal inline int PS2Renderer_DirectEnsureClip(void)
 		s_directOfsX16 = (s32)(activeDrawEnv.ofs[0] - activeDispEnv.disp.x) << 4;
 		s_directOfsY16 = (s32)(activeDrawEnv.ofs[1] - activeDispEnv.disp.y) << 4;
 	}
+	s_directBiasX = s_directOfsX16 * s_scaleXFix + 8192 + (s_gs->OffsetX << 14);
+	s_directBiasY = s_directOfsY16 * s_scaleYFix + 8192 + (s_gs->OffsetY << 14);
+	s_directClipDrawable = 1;
 	return 1;
 }
 
-internal inline int PS2Renderer_DirectPrepareTextured(BlendMode blendMode, TexFormat texFmt, s16 page, s16 clut, int semiPass, int needVerts)
+internal inline int PS2Renderer_DirectEnsureClip(void)
+{
+	if (__builtin_expect(!g_ps2DrawEnvDirty, 1))
+	{
+		return s_directClipDrawable;
+	}
+	return PS2Renderer_DirectEnsureClipSlow();
+}
+
+internal int __attribute__((noinline)) PS2Renderer_DirectPrepareTexturedSlow(BlendMode blendMode, TexFormat texFmt, s16 page, s16 clut, int semiPass, int needVerts, u32 stateKey)
 {
 	if ((s_gs == NULL) || !PS2Renderer_DirectEnsureClip())
 	{
@@ -1930,6 +1966,10 @@ internal inline int PS2Renderer_DirectPrepareTextured(BlendMode blendMode, TexFo
 		if ((s_gifOpenTag != NULL) && ((s_gifOpenVerts + needVerts) < 3000) &&
 		    (s_gifPtr < (s_gifBuf + (PS2_GIF_BUF_U64 - 64u))))
 		{
+			u64 *bufEnd = s_gifBuf + (PS2_GIF_BUF_U64 - 64u);
+			u64 *tagEnd = s_gifOpenTag + (2u + 2988u * 3u);
+			s_gifFastLimit = (tagEnd < bufEnd) ? tagEnd : bufEnd;
+			s_directStateKey = stateKey;
 			return 1;
 		}
 	}
@@ -2000,6 +2040,7 @@ internal inline int PS2Renderer_DirectPrepareTextured(BlendMode blendMode, TexFo
 			s_directFmt = texFmt;
 			s_directPage = page;
 			s_directClut = clut;
+			s_directStateKey = 0xFFFFFFFFu;
 			return 0;
 		}
 		PS2Gif_EnsureStarted();
@@ -2095,10 +2136,29 @@ internal inline int PS2Renderer_DirectPrepareTextured(BlendMode blendMode, TexFo
 	s_lastDrawFmt = (int)texFmt;
 	s_lastDrawSemiPass = semiPass;
 	s_lastDrawSkip = 0;
+
+	{
+		u64 *bufEnd = s_gifBuf + (PS2_GIF_BUF_U64 - 64u);
+		u64 *tagEnd = s_gifOpenTag + (2u + 2988u * 3u);
+		s_gifFastLimit = (tagEnd < bufEnd) ? tagEnd : bufEnd;
+		s_directStateKey = stateKey;
+	}
 	return 1;
 }
 
-internal inline int PS2Renderer_DirectPrepareUntextured(BlendMode blendMode, int needVerts)
+internal inline int PS2Renderer_DirectPrepareTextured(BlendMode blendMode, TexFormat texFmt, s16 page, s16 clut, int semiPass, int needVerts)
+{
+	const u32 clutKey = (texFmt == TF_16_BIT) ? 0u : ((u32)(u16)clut & 0x7FFFu);
+	const u32 stateKey = (clutKey << 16) | ((u32)(page & 31) << 11) | ((u32)(texFmt & 3) << 9) |
+	                     ((u32)(blendMode & 7) << 6) | ((u32)(semiPass & 3) << 4);
+	if (__builtin_expect((s_directStateKey == stateKey) && (s_gifPtr < s_gifFastLimit), 1))
+	{
+		return 1;
+	}
+	return PS2Renderer_DirectPrepareTexturedSlow(blendMode, texFmt, page, clut, semiPass, needVerts, stateKey);
+}
+
+internal int __attribute__((noinline)) PS2Renderer_DirectPrepareUntexturedSlow(BlendMode blendMode, int needVerts, u32 stateKey)
 {
 	if ((s_gs == NULL) || !PS2Renderer_DirectEnsureClip())
 	{
@@ -2107,6 +2167,10 @@ internal inline int PS2Renderer_DirectPrepareUntextured(BlendMode blendMode, int
 	if ((s_directTextured == 0) && (s_directBlend == blendMode) && (s_gifOpenTag != NULL) &&
 	    ((s_gifOpenVerts + needVerts) < 3000) && (s_gifPtr < (s_gifBuf + (PS2_GIF_BUF_U64 - 64u))))
 	{
+		u64 *bufEnd = s_gifBuf + (PS2_GIF_BUF_U64 - 64u);
+		u64 *tagEnd = s_gifOpenTag + (2u + 2988u * 2u);
+		s_gifFastLimit = (tagEnd < bufEnd) ? tagEnd : bufEnd;
+		s_directStateKey = stateKey;
 		return 1;
 	}
 
@@ -2164,7 +2228,23 @@ internal inline int PS2Renderer_DirectPrepareUntextured(BlendMode blendMode, int
 	s_directBlend = blendMode;
 	s_directSemiPass = 0;
 	s_directSkip = 0;
+	{
+		u64 *bufEnd = s_gifBuf + (PS2_GIF_BUF_U64 - 64u);
+		u64 *tagEnd = s_gifOpenTag + (2u + 2988u * 2u);
+		s_gifFastLimit = (tagEnd < bufEnd) ? tagEnd : bufEnd;
+		s_directStateKey = stateKey;
+	}
 	return 1;
+}
+
+internal inline int PS2Renderer_DirectPrepareUntextured(BlendMode blendMode, int needVerts)
+{
+	const u32 stateKey = 0x80000000u | (u32)(blendMode & 7);
+	if (__builtin_expect((s_directStateKey == stateKey) && (s_gifPtr < s_gifFastLimit), 1))
+	{
+		return 1;
+	}
+	return PS2Renderer_DirectPrepareUntexturedSlow(blendMode, needVerts, stateKey);
 }
 
 internal inline u8 PS2Renderer_GetClutStpFlagsFast(s16 clut, TexFormat texFmt)
@@ -2191,32 +2271,30 @@ internal inline u8 PS2Renderer_GetClutStpFlagsFast(s16 clut, TexFormat texFmt)
 
 internal inline void PS2Renderer_WriteGT4Verts(const POLY_GT4 *poly, u32 xy0, u32 xy1, u32 xy2, u32 xy3)
 {
-	const int offX = s_gs->OffsetX;
-	const int offY = s_gs->OffsetY;
 	const s32 sxFix = s_scaleXFix;
 	const s32 syFix = s_scaleYFix;
-	const s32 ofsX16 = s_directOfsX16;
-	const s32 ofsY16 = s_directOfsY16;
+	const s32 biasX = s_directBiasX;
+	const s32 biasY = s_directBiasY;
 
 	const u64 c0 = GS_SETREG_RGBAQ(poly->r0, poly->g0, poly->b0, 0x80, 0x00);
 	const u64 u0 = GS_SETREG_UV((int)poly->u0 << 4, (int)poly->v0 << 4);
-	const u64 p0 = GS_SETREG_XYZ2(((((s32)(s16)xy0 + ofsX16) * sxFix + 8192) >> 14) + offX,
-	                              ((((s32)(s16)(xy0 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	const u64 p0 = GS_SETREG_XYZ2(((s32)(s16)xy0 * sxFix + biasX) >> 14,
+	                              ((s32)(s16)(xy0 >> 16) * syFix + biasY) >> 14, 0);
 
 	const u64 c1 = GS_SETREG_RGBAQ(poly->r1, poly->g1, poly->b1, 0x80, 0x00);
 	const u64 u1 = GS_SETREG_UV((int)poly->u1 << 4, (int)poly->v1 << 4);
-	const u64 p1 = GS_SETREG_XYZ2(((((s32)(s16)xy1 + ofsX16) * sxFix + 8192) >> 14) + offX,
-	                              ((((s32)(s16)(xy1 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	const u64 p1 = GS_SETREG_XYZ2(((s32)(s16)xy1 * sxFix + biasX) >> 14,
+	                              ((s32)(s16)(xy1 >> 16) * syFix + biasY) >> 14, 0);
 
 	const u64 c2 = GS_SETREG_RGBAQ(poly->r2, poly->g2, poly->b2, 0x80, 0x00);
 	const u64 u2 = GS_SETREG_UV((int)poly->u2 << 4, (int)poly->v2 << 4);
-	const u64 p2 = GS_SETREG_XYZ2(((((s32)(s16)xy2 + ofsX16) * sxFix + 8192) >> 14) + offX,
-	                              ((((s32)(s16)(xy2 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	const u64 p2 = GS_SETREG_XYZ2(((s32)(s16)xy2 * sxFix + biasX) >> 14,
+	                              ((s32)(s16)(xy2 >> 16) * syFix + biasY) >> 14, 0);
 
 	const u64 c3 = GS_SETREG_RGBAQ(poly->r3, poly->g3, poly->b3, 0x80, 0x00);
 	const u64 u3 = GS_SETREG_UV((int)poly->u3 << 4, (int)poly->v3 << 4);
-	const u64 p3 = GS_SETREG_XYZ2(((((s32)(s16)xy3 + ofsX16) * sxFix + 8192) >> 14) + offX,
-	                              ((((s32)(s16)(xy3 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	const u64 p3 = GS_SETREG_XYZ2(((s32)(s16)xy3 * sxFix + biasX) >> 14,
+	                              ((s32)(s16)(xy3 >> 16) * syFix + biasY) >> 14, 0);
 
 	u64 *dst = s_gifPtr;
 	dst[0] = c0; dst[1] = u0; dst[2] = p0;
@@ -2231,26 +2309,24 @@ internal inline void PS2Renderer_WriteGT4Verts(const POLY_GT4 *poly, u32 xy0, u3
 
 internal inline void PS2Renderer_WriteGT3Verts(const POLY_GT3 *poly, u32 xy0, u32 xy1, u32 xy2)
 {
-	const int offX = s_gs->OffsetX;
-	const int offY = s_gs->OffsetY;
 	const s32 sxFix = s_scaleXFix;
 	const s32 syFix = s_scaleYFix;
-	const s32 ofsX16 = s_directOfsX16;
-	const s32 ofsY16 = s_directOfsY16;
+	const s32 biasX = s_directBiasX;
+	const s32 biasY = s_directBiasY;
 
 	u64 *dst = s_gifPtr;
 	dst[0] = GS_SETREG_RGBAQ(poly->r0, poly->g0, poly->b0, 0x80, 0x00);
 	dst[1] = GS_SETREG_UV((int)poly->u0 << 4, (int)poly->v0 << 4);
-	dst[2] = GS_SETREG_XYZ2(((((s32)(s16)xy0 + ofsX16) * sxFix + 8192) >> 14) + offX,
-	                        ((((s32)(s16)(xy0 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	dst[2] = GS_SETREG_XYZ2(((s32)(s16)xy0 * sxFix + biasX) >> 14,
+	                        ((s32)(s16)(xy0 >> 16) * syFix + biasY) >> 14, 0);
 	dst[3] = GS_SETREG_RGBAQ(poly->r1, poly->g1, poly->b1, 0x80, 0x00);
 	dst[4] = GS_SETREG_UV((int)poly->u1 << 4, (int)poly->v1 << 4);
-	dst[5] = GS_SETREG_XYZ2(((((s32)(s16)xy1 + ofsX16) * sxFix + 8192) >> 14) + offX,
-	                        ((((s32)(s16)(xy1 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	dst[5] = GS_SETREG_XYZ2(((s32)(s16)xy1 * sxFix + biasX) >> 14,
+	                        ((s32)(s16)(xy1 >> 16) * syFix + biasY) >> 14, 0);
 	dst[6] = GS_SETREG_RGBAQ(poly->r2, poly->g2, poly->b2, 0x80, 0x00);
 	dst[7] = GS_SETREG_UV((int)poly->u2 << 4, (int)poly->v2 << 4);
-	dst[8] = GS_SETREG_XYZ2(((((s32)(s16)xy2 + ofsX16) * sxFix + 8192) >> 14) + offX,
-	                        ((((s32)(s16)(xy2 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	dst[8] = GS_SETREG_XYZ2(((s32)(s16)xy2 * sxFix + biasX) >> 14,
+	                        ((s32)(s16)(xy2 >> 16) * syFix + biasY) >> 14, 0);
 	s_gifPtr = dst + 9;
 	s_gifOpenVerts += 3;
 }
@@ -2264,7 +2340,7 @@ void PS2Renderer_DirectEmitGT4(const POLY_GT4 *poly, u32 xy0, u32 xy1, u32 xy2, 
 	const s16 clut = poly->clut;
 	const int semiTrans = (poly->code & 2) != 0;
 
-	if (!semiTrans)
+	if (__builtin_expect(!semiTrans, 1))
 	{
 		if (PS2Renderer_DirectPrepareTextured(BM_NONE, texFmt, page, clut, 0, 6))
 		{
@@ -2309,7 +2385,7 @@ void PS2Renderer_DirectEmitGT3(const POLY_GT3 *poly, u32 xy0, u32 xy1, u32 xy2)
 	const s16 clut = poly->clut;
 	const int semiTrans = (poly->code & 2) != 0;
 
-	if (!semiTrans)
+	if (__builtin_expect(!semiTrans, 1))
 	{
 		if (PS2Renderer_DirectPrepareTextured(BM_NONE, texFmt, page, clut, 0, 3))
 		{
@@ -2347,25 +2423,23 @@ void PS2Renderer_DirectEmitGT3(const POLY_GT3 *poly, u32 xy0, u32 xy1, u32 xy2)
 
 internal inline void PS2Renderer_WriteFT4Verts(const POLY_FT4 *poly, u64 col, u32 xy0, u32 xy1, u32 xy2, u32 xy3)
 {
-	const int offX = s_gs->OffsetX;
-	const int offY = s_gs->OffsetY;
 	const s32 sxFix = s_scaleXFix;
 	const s32 syFix = s_scaleYFix;
-	const s32 ofsX16 = s_directOfsX16;
-	const s32 ofsY16 = s_directOfsY16;
+	const s32 biasX = s_directBiasX;
+	const s32 biasY = s_directBiasY;
 
 	const u64 u0 = GS_SETREG_UV((int)poly->u0 << 4, (int)poly->v0 << 4);
-	const u64 p0 = GS_SETREG_XYZ2(((((s32)(s16)xy0 + ofsX16) * sxFix + 8192) >> 14) + offX,
-	                              ((((s32)(s16)(xy0 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	const u64 p0 = GS_SETREG_XYZ2(((s32)(s16)xy0 * sxFix + biasX) >> 14,
+	                              ((s32)(s16)(xy0 >> 16) * syFix + biasY) >> 14, 0);
 	const u64 u1 = GS_SETREG_UV((int)poly->u1 << 4, (int)poly->v1 << 4);
-	const u64 p1 = GS_SETREG_XYZ2(((((s32)(s16)xy1 + ofsX16) * sxFix + 8192) >> 14) + offX,
-	                              ((((s32)(s16)(xy1 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	const u64 p1 = GS_SETREG_XYZ2(((s32)(s16)xy1 * sxFix + biasX) >> 14,
+	                              ((s32)(s16)(xy1 >> 16) * syFix + biasY) >> 14, 0);
 	const u64 u2 = GS_SETREG_UV((int)poly->u2 << 4, (int)poly->v2 << 4);
-	const u64 p2 = GS_SETREG_XYZ2(((((s32)(s16)xy2 + ofsX16) * sxFix + 8192) >> 14) + offX,
-	                              ((((s32)(s16)(xy2 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	const u64 p2 = GS_SETREG_XYZ2(((s32)(s16)xy2 * sxFix + biasX) >> 14,
+	                              ((s32)(s16)(xy2 >> 16) * syFix + biasY) >> 14, 0);
 	const u64 u3 = GS_SETREG_UV((int)poly->u3 << 4, (int)poly->v3 << 4);
-	const u64 p3 = GS_SETREG_XYZ2(((((s32)(s16)xy3 + ofsX16) * sxFix + 8192) >> 14) + offX,
-	                              ((((s32)(s16)(xy3 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	const u64 p3 = GS_SETREG_XYZ2(((s32)(s16)xy3 * sxFix + biasX) >> 14,
+	                              ((s32)(s16)(xy3 >> 16) * syFix + biasY) >> 14, 0);
 
 	u64 *dst = s_gifPtr;
 	dst[0] = col; dst[1] = u0; dst[2] = p0;
@@ -2390,7 +2464,7 @@ void PS2Renderer_DirectEmitFT4(const POLY_FT4 *poly, u32 xy0, u32 xy1, u32 xy2, 
 	const u64 col = shadeOn ? GS_SETREG_RGBAQ(poly->r0, poly->g0, poly->b0, 0x80, 0x00)
 	                        : GS_SETREG_RGBAQ(128, 128, 128, 0x80, 0x00);
 
-	if (!semiTrans)
+	if (__builtin_expect(!semiTrans, 1))
 	{
 		if (PS2Renderer_DirectPrepareTextured(BM_NONE, texFmt, page, clut, 0, 6))
 		{
@@ -2428,26 +2502,24 @@ void PS2Renderer_DirectEmitFT4(const POLY_FT4 *poly, u32 xy0, u32 xy1, u32 xy2, 
 
 internal inline void PS2Renderer_WriteFT3Verts(const POLY_FT3 *poly, u64 col, u32 xy0, u32 xy1, u32 xy2)
 {
-	const int offX = s_gs->OffsetX;
-	const int offY = s_gs->OffsetY;
 	const s32 sxFix = s_scaleXFix;
 	const s32 syFix = s_scaleYFix;
-	const s32 ofsX16 = s_directOfsX16;
-	const s32 ofsY16 = s_directOfsY16;
+	const s32 biasX = s_directBiasX;
+	const s32 biasY = s_directBiasY;
 
 	u64 *dst = s_gifPtr;
 	dst[0] = col;
 	dst[1] = GS_SETREG_UV((int)poly->u0 << 4, (int)poly->v0 << 4);
-	dst[2] = GS_SETREG_XYZ2(((((s32)(s16)xy0 + ofsX16) * sxFix + 8192) >> 14) + offX,
-	                        ((((s32)(s16)(xy0 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	dst[2] = GS_SETREG_XYZ2(((s32)(s16)xy0 * sxFix + biasX) >> 14,
+	                        ((s32)(s16)(xy0 >> 16) * syFix + biasY) >> 14, 0);
 	dst[3] = col;
 	dst[4] = GS_SETREG_UV((int)poly->u1 << 4, (int)poly->v1 << 4);
-	dst[5] = GS_SETREG_XYZ2(((((s32)(s16)xy1 + ofsX16) * sxFix + 8192) >> 14) + offX,
-	                        ((((s32)(s16)(xy1 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	dst[5] = GS_SETREG_XYZ2(((s32)(s16)xy1 * sxFix + biasX) >> 14,
+	                        ((s32)(s16)(xy1 >> 16) * syFix + biasY) >> 14, 0);
 	dst[6] = col;
 	dst[7] = GS_SETREG_UV((int)poly->u2 << 4, (int)poly->v2 << 4);
-	dst[8] = GS_SETREG_XYZ2(((((s32)(s16)xy2 + ofsX16) * sxFix + 8192) >> 14) + offX,
-	                        ((((s32)(s16)(xy2 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	dst[8] = GS_SETREG_XYZ2(((s32)(s16)xy2 * sxFix + biasX) >> 14,
+	                        ((s32)(s16)(xy2 >> 16) * syFix + biasY) >> 14, 0);
 	s_gifPtr = dst + 9;
 	s_gifOpenVerts += 3;
 }
@@ -2464,7 +2536,7 @@ void PS2Renderer_DirectEmitFT3(const POLY_FT3 *poly, u32 xy0, u32 xy1, u32 xy2)
 	const u64 col = shadeOn ? GS_SETREG_RGBAQ(poly->r0, poly->g0, poly->b0, 0x80, 0x00)
 	                        : GS_SETREG_RGBAQ(128, 128, 128, 0x80, 0x00);
 
-	if (!semiTrans)
+	if (__builtin_expect(!semiTrans, 1))
 	{
 		if (PS2Renderer_DirectPrepareTextured(BM_NONE, texFmt, page, clut, 0, 3))
 		{
@@ -2507,23 +2579,21 @@ void PS2Renderer_DirectEmitG3(const POLY_G3 *poly, u32 xy0, u32 xy1, u32 xy2)
 	{
 		return;
 	}
-	const int offX = s_gs->OffsetX;
-	const int offY = s_gs->OffsetY;
 	const s32 sxFix = s_scaleXFix;
 	const s32 syFix = s_scaleYFix;
-	const s32 ofsX16 = s_directOfsX16;
-	const s32 ofsY16 = s_directOfsY16;
+	const s32 biasX = s_directBiasX;
+	const s32 biasY = s_directBiasY;
 
 	u64 *dst = s_gifPtr;
 	dst[0] = GS_SETREG_RGBAQ(poly->r0, poly->g0, poly->b0, 0x80, 0x00);
-	dst[1] = GS_SETREG_XYZ2(((((s32)(s16)xy0 + ofsX16) * sxFix + 8192) >> 14) + offX,
-	                        ((((s32)(s16)(xy0 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	dst[1] = GS_SETREG_XYZ2(((s32)(s16)xy0 * sxFix + biasX) >> 14,
+	                        ((s32)(s16)(xy0 >> 16) * syFix + biasY) >> 14, 0);
 	dst[2] = GS_SETREG_RGBAQ(poly->r1, poly->g1, poly->b1, 0x80, 0x00);
-	dst[3] = GS_SETREG_XYZ2(((((s32)(s16)xy1 + ofsX16) * sxFix + 8192) >> 14) + offX,
-	                        ((((s32)(s16)(xy1 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	dst[3] = GS_SETREG_XYZ2(((s32)(s16)xy1 * sxFix + biasX) >> 14,
+	                        ((s32)(s16)(xy1 >> 16) * syFix + biasY) >> 14, 0);
 	dst[4] = GS_SETREG_RGBAQ(poly->r2, poly->g2, poly->b2, 0x80, 0x00);
-	dst[5] = GS_SETREG_XYZ2(((((s32)(s16)xy2 + ofsX16) * sxFix + 8192) >> 14) + offX,
-	                        ((((s32)(s16)(xy2 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	dst[5] = GS_SETREG_XYZ2(((s32)(s16)xy2 * sxFix + biasX) >> 14,
+	                        ((s32)(s16)(xy2 >> 16) * syFix + biasY) >> 14, 0);
 	s_gifPtr = dst + 6;
 	s_gifOpenVerts += 3;
 }
@@ -2535,25 +2605,23 @@ void PS2Renderer_DirectEmitG4(const POLY_G4 *poly, u32 xy0, u32 xy1, u32 xy2, u3
 	{
 		return;
 	}
-	const int offX = s_gs->OffsetX;
-	const int offY = s_gs->OffsetY;
 	const s32 sxFix = s_scaleXFix;
 	const s32 syFix = s_scaleYFix;
-	const s32 ofsX16 = s_directOfsX16;
-	const s32 ofsY16 = s_directOfsY16;
+	const s32 biasX = s_directBiasX;
+	const s32 biasY = s_directBiasY;
 
 	const u64 c0 = GS_SETREG_RGBAQ(poly->r0, poly->g0, poly->b0, 0x80, 0x00);
-	const u64 p0 = GS_SETREG_XYZ2(((((s32)(s16)xy0 + ofsX16) * sxFix + 8192) >> 14) + offX,
-	                              ((((s32)(s16)(xy0 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	const u64 p0 = GS_SETREG_XYZ2(((s32)(s16)xy0 * sxFix + biasX) >> 14,
+	                              ((s32)(s16)(xy0 >> 16) * syFix + biasY) >> 14, 0);
 	const u64 c1 = GS_SETREG_RGBAQ(poly->r1, poly->g1, poly->b1, 0x80, 0x00);
-	const u64 p1 = GS_SETREG_XYZ2(((((s32)(s16)xy1 + ofsX16) * sxFix + 8192) >> 14) + offX,
-	                              ((((s32)(s16)(xy1 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	const u64 p1 = GS_SETREG_XYZ2(((s32)(s16)xy1 * sxFix + biasX) >> 14,
+	                              ((s32)(s16)(xy1 >> 16) * syFix + biasY) >> 14, 0);
 	const u64 c2 = GS_SETREG_RGBAQ(poly->r2, poly->g2, poly->b2, 0x80, 0x00);
-	const u64 p2 = GS_SETREG_XYZ2(((((s32)(s16)xy2 + ofsX16) * sxFix + 8192) >> 14) + offX,
-	                              ((((s32)(s16)(xy2 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	const u64 p2 = GS_SETREG_XYZ2(((s32)(s16)xy2 * sxFix + biasX) >> 14,
+	                              ((s32)(s16)(xy2 >> 16) * syFix + biasY) >> 14, 0);
 	const u64 c3 = GS_SETREG_RGBAQ(poly->r3, poly->g3, poly->b3, 0x80, 0x00);
-	const u64 p3 = GS_SETREG_XYZ2(((((s32)(s16)xy3 + ofsX16) * sxFix + 8192) >> 14) + offX,
-	                              ((((s32)(s16)(xy3 >> 16) + ofsY16) * syFix + 8192) >> 14) + offY, 0);
+	const u64 p3 = GS_SETREG_XYZ2(((s32)(s16)xy3 * sxFix + biasX) >> 14,
+	                              ((s32)(s16)(xy3 >> 16) * syFix + biasY) >> 14, 0);
 
 	u64 *dst = s_gifPtr;
 	dst[0] = c0; dst[1] = p0;

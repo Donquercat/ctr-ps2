@@ -53,6 +53,8 @@
 #include "platform/native_audio.c"
 #include "platform/native_memory.c"
 #include "platform/native_cd.c"
+/* Include ps2_renderer.c BEFORE native_gpu.c so ee-gcc -O3 can inline PS2Renderer_DirectEmit* directly into ParsePrimitivesLinkedList! */
+#include "platform/ps2/ps2_renderer.c"
 #include "platform/native_gpu.c"
 #include "platform/native_libapi.c"
 #include "platform/native_libetc.c"
@@ -67,9 +69,8 @@
 #include "platform/native_perf.c"
 #include "platform/native_str.c"
 
-/* PS2-specific platform modules (GS 640x480, libpad, VSync/timers) */
+/* PS2-specific platform modules (libpad, VSync/timers) */
 #include "platform/ps2/ps2_input.c"
-#include "platform/ps2/ps2_renderer.c"
 #include "platform/ps2/ps2_platform.c"
 
 #ifndef CTR_NATIVE_VERSION

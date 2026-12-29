@@ -39,6 +39,13 @@ static int DrawLevelOvr1P_ShouldWriteRenderedClippedRecord(const struct DrawLeve
 	return 0;
 }
 
+#if defined(CTR_PS2)
+#define PS2_CLIP_VERT_POSF_SIZE 2048u
+#define PS2_CLIP_VERT_POSF_MASK (PS2_CLIP_VERT_POSF_SIZE - 1u)
+static float s_clipVertPosF[PS2_CLIP_VERT_POSF_SIZE][3];
+static u32 s_clipVertPosFTag[PS2_CLIP_VERT_POSF_SIZE];
+#endif
+
 static void DrawLevelOvr1P_CopyClipRecordVertex(struct DrawLevelOvr1PClipRecordVertex *dst, const struct DrawLevelOvr1PScratchVertex *src)
 {
 	CTR_COPY_VEC3(dst->pos, src->pos);
@@ -48,6 +55,23 @@ static void DrawLevelOvr1P_CopyClipRecordVertex(struct DrawLevelOvr1PClipRecordV
 	// NOTE(aalhendi): Retail 0x800a4f78/0x800a3680 OR scratch byte 0x13 into
 	// the record color/code word; the 0x800aa790 consumer uses it for near masks.
 	dst->color_hi[3] |= src->clipHalfNear;
+#if defined(CTR_PS2)
+	{
+		const u32 idx = DLSubpix_Idx(&src->posScreen[0]);
+		const u32 cIdx = ((u32)(uintptr_t)dst >> 2) & PS2_CLIP_VERT_POSF_MASK;
+		if (s_dlScratchPosFValid[idx])
+		{
+			s_clipVertPosF[cIdx][0] = s_dlScratchPosF[idx][0];
+			s_clipVertPosF[cIdx][1] = s_dlScratchPosF[idx][1];
+			s_clipVertPosF[cIdx][2] = s_dlScratchPosF[idx][2];
+			s_clipVertPosFTag[cIdx] = (u32)(uintptr_t)dst;
+		}
+		else
+		{
+			s_clipVertPosFTag[cIdx] = 0u;
+		}
+	}
+#endif
 }
 
 static void DrawLevelOvr1P_StoreRenderedClipRecordHeader(u32 tableWord)
@@ -429,9 +453,20 @@ static void DrawLevelOvr1P_ProjectClipRecordRawVertex(struct DrawLevelOvr1PScrat
 	{
 		const struct DrawLevelOvr1PScratchVertex *workBase = DrawLevelOvr1P_GetClipRecordWorkspace();
 		const int slot = (int)(projected - workBase) & 7;
-		const float fvx = (float)src->pos[0];
-		const float fvy = (float)src->pos[1];
-		const float fvz = (float)src->pos[2];
+		const u32 cIdx = ((u32)(uintptr_t)src >> 2) & PS2_CLIP_VERT_POSF_MASK;
+		float fvx, fvy, fvz;
+		if (s_clipVertPosFTag[cIdx] == (u32)(uintptr_t)src)
+		{
+			fvx = s_clipVertPosF[cIdx][0];
+			fvy = s_clipVertPosF[cIdx][1];
+			fvz = s_clipVertPosF[cIdx][2];
+		}
+		else
+		{
+			fvx = (float)src->pos[0];
+			fvy = (float)src->pos[1];
+			fvz = (float)src->pos[2];
+		}
 		const float cx = s_clipTx + s_clipR11 * fvx + s_clipR12 * fvy + s_clipR13 * fvz;
 		const float cy = s_clipTy + s_clipR21 * fvx + s_clipR22 * fvy + s_clipR23 * fvz;
 		const float cz = s_clipTz + s_clipR31 * fvx + s_clipR32 * fvy + s_clipR33 * fvz;
@@ -526,10 +561,12 @@ static void DrawLevelOvr1P_InterpolateClipRecordVertex(struct DrawLevelOvr1PScra
 		const float inZ = s_clipCamPos[inSlot][2];
 		const float outZ = s_clipCamPos[outSlot][2];
 		const float fDenom = outZ - inZ;
-		const float ft = (fDenom != 0.0f) ? ((halfThresh - inZ) / fDenom) : 0.0f;
+		float ft = (fDenom != 0.0f) ? ((halfThresh - inZ) / fDenom) : 0.0f;
+		if (ft < 0.0f) ft = 0.0f;
+		else if (ft > 1.0f) ft = 1.0f;
 		s_clipCamPos[dSlot][0] = s_clipCamPos[inSlot][0] + (s_clipCamPos[outSlot][0] - s_clipCamPos[inSlot][0]) * ft;
 		s_clipCamPos[dSlot][1] = s_clipCamPos[inSlot][1] + (s_clipCamPos[outSlot][1] - s_clipCamPos[inSlot][1]) * ft;
-		s_clipCamPos[dSlot][2] = halfThresh;
+		s_clipCamPos[dSlot][2] = inZ + (outZ - inZ) * ft;
 	}
 #endif
 }
